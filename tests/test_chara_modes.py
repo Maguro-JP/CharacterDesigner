@@ -115,6 +115,14 @@ class ModeTest(Base):
     def visible(self, w):
         return [a.text() for a in w.menuBar().actions() if a.isVisible()]
 
+    @staticmethod
+    def bundled_menus():
+        """AtelIer に同梱の拡張（atelier/bundled/）のうち登録された物が、窓に足すメニューの名前。
+        ATELIER_NO_BUNDLED_EXTENSIONS=1 で同梱を読まないときは空になる"""
+        from atelier import extensions
+        return tuple(sys.modules[type(e).__module__].MENU for e in extensions.registered()
+                     if type(e).__module__ in extensions.BUNDLED)
+
     def test_pick_at_start_remember_and_switch_keeps_layers(self):
         from atelier.app import modes
         w = self.window()
@@ -134,7 +142,11 @@ class ModeTest(Base):
         self.assertIn("キャラクターデザイン", menus)
         self.assertNotIn("加工", menus)
         self.assertNotIn("ロゴ・スタンプ", menus)
-        self.assertEqual(len(menus), len(modes.COMMON_MENUS) + 1)
+        # 出るのは、どのモードでも出すメニューとキャラクターデザインの 1 本と、AtelIer に同梱の拡張が足したメニュー。
+        # 同梱の拡張のメニューはモードで出し分けない（modes.all_menus() に無い）ので、どのモードでも出る。
+        # 本数を決め打ちで比べると同梱の拡張が増えるたびに落ちるので、名前で比べる（重複して積まれても落ちる）
+        self.assertEqual(modes.visible_menus("designer"), modes.COMMON_MENUS + ("キャラクターデザイン",))
+        self.assertEqual(sorted(menus), sorted(modes.visible_menus("designer") + self.bundled_menus()))
         presets = [w.ai_panel.preset_box.itemAt(i).widget().text() for i in range(w.ai_panel.preset_box.count())]
         self.assertTrue(any("キャラデザ" in t for t in presets) and not any("背景美術" in t for t in presets))
         self.assertTrue(w.mode_tour is not None)   # 初めてのモードは短いツアーを出す
