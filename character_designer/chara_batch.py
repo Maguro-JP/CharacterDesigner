@@ -37,7 +37,12 @@ def run_charas(jobs: list[dict], painter, seed: int = 0, what=("turnaround", "ex
             ident = charafile.to_bible(j["chara"], home)
             for key in what:
                 say(f"一括生成 {k}/{len(jobs)}: {j['name']}の{dict((e[0], e[1]) for e in charadesign.EXTRAS)[key]}")
+                if stopped():
+                    raise Stopped()
                 charadesign.run_extra(key, painter, ident, seed + k, say=say, home=home, size=size)
+            # A renderer can return normally even if Stop was pressed during its last step.
+            if stopped():
+                raise Stopped()
             charadesign.sync_chara(ident, j["path"], home)
             out["done"].append(j["path"])
         except Stopped:
