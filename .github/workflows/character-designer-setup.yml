@@ -7,6 +7,7 @@ on:
   push:
     paths:
       - "character_designer/**"
+      - "tests/test_chara_batch_cancel.py"
       - "packaging/character_designer/**"
       - "tools/**"
       - "styles/**"
@@ -25,6 +26,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - name: 一括生成の停止を確かめる
+        run: python3 -m unittest tests.test_chara_batch_cancel
       - name: NSIS
         run: sudo apt-get update -q && sudo apt-get install -y -q nsis
       - name: Setup.exe を組む
