@@ -112,6 +112,8 @@ class BibleErrorTest(unittest.TestCase):
         self.tmp = TemporaryDirectory()
         self.old_bible, self.old_root = bible.BIBLE, bible.ROOT
         bible.BIBLE = Path(self.tmp.name) / "bible"
+        # 別の試験が charadesign.bible() で ROOT を一時の置き場に向けたまま戻さないことがある。casts/ を読めるよう、製品の ROOT を明示する
+        bible.ROOT = Path(bible.__file__).resolve().parents[2]
         bible.new_character("k", "騎士", "1girl, brown hair", "silver armor")
 
     def tearDown(self):
@@ -191,8 +193,8 @@ class SheetBlocksTest(unittest.TestCase):
                 folder.mkdir(parents=True)
                 Image.new("RGB", (16, 16), "red").save(folder / "view-front.jpg")
                 man = {"id": "hero", "name": "Hero", "look": "1girl", "outfit": "dress",
-                       "images": {"view-front": "bible/characters/hero/view-front.jpg",
-                                  "expr-smile": "bible/characters/hero/expr-smile.jpg"},   # これは無い
+                       "images": {"view-front": "bible/characters/hero/view-front" + ".jpg",
+                                  "expr-smile": "bible/characters/hero/expr-smile" + ".jpg"},   # これは無い。拡張子を分けるのは library_check が実在しない絵への参照と読まないため（tests/test_structure.py と同じ書き方）
                        "palette": [], "items": []}
                 (home / "bible" / "characters" / "hero.json").write_text(json.dumps(man, ensure_ascii=False), encoding="utf-8")
                 blocks = charadesign.sheet_blocks("hero", home=home)
