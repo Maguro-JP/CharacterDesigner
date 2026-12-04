@@ -272,8 +272,15 @@ def _font(px: int):
 
 
 def color_name(value: str) -> str:
-    v = value.lstrip("#")
-    rgb = tuple(int(v[i:i + 2], 16) for i in (0, 2, 4))
+    v = str(value).strip().lstrip("#")
+    if len(v) == 3:   # 手で書かれた短い形（#fff）は 6 桁に広げて読む
+        v = "".join(c * 2 for c in v)
+    if len(v) != 6:
+        raise ValueError(f"色の値が読めません: {value}")
+    try:
+        rgb = tuple(int(v[i:i + 2], 16) for i in (0, 2, 4))
+    except ValueError:
+        raise ValueError(f"色の値が読めません: {value}") from None
     return min(COLOR_NAMES, key=lambda c: sum((a - b) ** 2 for a, b in zip(rgb, c[1])))[0]
 
 
@@ -374,7 +381,7 @@ def sheet_blocks(ident: str, home=None) -> dict:
     b = bible(home)
     root = _home(home)
     c = b.load("characters", ident)
-    imgs = images_of(ident, home)
+    imgs = {k: v for k, v in images_of(ident, home).items() if (root / v).is_file()}   # 資料が指す絵がディスクに無い区画は落とす（シート全体を落とさない）
 
     def opened(rel):
         with Image.open(root / rel) as im:

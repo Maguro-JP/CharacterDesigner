@@ -333,7 +333,11 @@ class CharaWindowPart:
         ch = self._charafile_current()
         if ch is None:
             return ""
-        out = charafile.save(ch, path)
+        try:
+            out = charafile.save(ch, path)
+        except (OSError, charafile.BadFile) as e:
+            self.notify("書き出せませんでした", "error", str(e))
+            return ""
         self.notify("キャラクターを書き出しました", "ok", str(out))
         return str(out)
 
@@ -457,11 +461,12 @@ class CharaWindowPart:
         if not ident:
             return ""
         layout = layout or str(self.layout_store.value("sheet_layout", charadesign.SHEET_LAYOUT) or charadesign.SHEET_LAYOUT)
+        bible = charadesign.bible()
         try:
             out = charadesign.write_sheet_psd(ident, layout=layout if layout in charadesign.SHEET_LAYOUTS else charadesign.SHEET_LAYOUT)
             if getattr(self, "chara_file_path", "") and getattr(self, "chara_id", "") == ident:
                 charadesign.sync_chara(ident, self.chara_file_path)
-        except (charadesign.NotReady, OSError, SystemExit) as e:
+        except (charadesign.NotReady, OSError, SystemExit, bible.BibleError) as e:
             self.notify("キャラクターシートを作れませんでした", "info", str(e))
             return ""
         self._open_sheet(out)
@@ -489,9 +494,10 @@ class CharaWindowPart:
         ident = getattr(self, "chara_id", "")
         if not ident:
             return None
+        bible = charadesign.bible()
         try:
             path = charadesign.write_sheet(ident)
-        except (charadesign.NotReady, OSError, SystemExit) as e:
+        except (charadesign.NotReady, OSError, SystemExit, bible.BibleError) as e:
             self.notify("設定資料を開けませんでした", "error", str(e))
             return None
         from PySide6.QtCore import QUrl

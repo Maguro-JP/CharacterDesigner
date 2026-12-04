@@ -77,6 +77,16 @@ def save(ch: dict, path) -> Path:
     return path
 
 
+def _version(man: dict) -> int:
+    """manifest の版。load と migrate で同じ物差しを使う。書かれていない物は、版 1 の形（character を抱える）なら 1、
+    それ以外は今の版として読む（前に load は 0、migrate は 1 と食い違い、版の無い今の形が版 1 として移行されて中身を取りこぼした）"""
+    raw = man.get("version", 1 if "character" in man else VERSION)
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        raise BadFile(f"manifest の version が読めません（{raw!r}）") from None
+
+
 def load(path) -> dict:
     path = Path(path)
     try:
@@ -85,18 +95,23 @@ def load(path) -> dict:
             files = {n: z.read(n) for n in z.namelist() if n != "manifest.json" and not n.endswith("/")}
     except (OSError, KeyError, ValueError, zipfile.BadZipFile) as e:
         raise BadFile(f"キャラクターファイルとして読めませんでした（{path.name}: {e}）") from e
+    if not isinstance(man, dict):
+        raise BadFile(f"キャラクターファイルではありません（{path.name}）")
     if man.get("format") != FORMAT:
         raise BadFile(f"キャラクターファイルではありません（{path.name}）")
-    v = int(man.get("version", 0))
+    v = _version(man)
     if v > VERSION:
         raise BadFile(f"新しい版（{v}）のキャラクターファイルです。アプリを新しくしてから開いてください")
     man, files = migrate(man, files)
+    missing = [p for p in _referenced(man) if p not in files]
+    if missing:
+        raise BadFile("manifest が指す絵が中身にありません: " + ", ".join(missing))
     return {"manifest": man, "files": files, "path": str(path)}
 
 
 def migrate(man: dict, files: dict) -> tuple[dict, dict]:
     """前の版の manifest を今の形（VERSION）に直す。版ごとに 1 段ずつ上げる"""
-    v = int(man.get("version", 1))
+    v = _version(man)
     if v == 1:
         # 版 1: 設定資料集の JSON をそのまま "character" に入れ、絵の道を zip の中の名前に替えただけの形
         c = dict(man.get("character", {}))
@@ -165,6 +180,9 @@ def to_bible(ch: dict, home=None) -> str:
     from character_designer import chara_design as charadesign
     b = charadesign.bible(home)
     m, files = ch["manifest"], ch["files"]
+    missing = [p for p in _referenced(m) if p not in files]
+    if missing:
+        raise BadFile("manifest が指す絵が中身にありません: " + ", ".join(missing))
     ident = m.get("id") or charadesign.slug(m["name"], home)
     m["id"] = ident
     folder = b.BIBLE / "characters" / ident
@@ -202,7 +220,7 @@ def thumb(ch: dict, size: int = 256):
     from PIL import Image
     imgs = ch["manifest"].get("images", {})
     arc = next((imgs[r] for r in ("turn-front", "view-front", "color") if r in imgs), None) or next(iter(imgs.values()), None)
-    if not arc:
+    if not arc or arc not in ch["files"]:
         ch["files"].pop("thumb.png", None)
         return
     im = Image.open(io.BytesIO(ch["files"][arc])).convert("RGB")

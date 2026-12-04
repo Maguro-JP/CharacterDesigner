@@ -36,6 +36,12 @@ ROOT = Path(__file__).resolve().parents[2]
 BIBLE = Path(os.environ["CD_BIBLE"]) if os.environ.get("CD_BIBLE") else ROOT / "bible"
 
 
+class BibleError(ValueError):
+    """設定資料集として扱えない（保存されていない、選んだ物が無い、顔が見つからない）。
+    ライブラリとして使う側（アプリ・裏の糸）でも捕まえられるよう、SystemExit ではなく例外で知らせる。
+    道具として使うときは、入口（__main__）で捕まえて言葉を出して終わる"""
+
+
 def _path(kind: str, ident: str) -> Path:
     return BIBLE / kind / f"{ident}.json"
 
@@ -43,14 +49,16 @@ def _path(kind: str, ident: str) -> Path:
 def load(kind: str, ident: str) -> dict:
     p = _path(kind, ident)
     if not p.exists():
-        raise SystemExit(f"{kind} の {ident} は保存されていない（{p}）")
+        raise BibleError(f"{kind} の {ident} は保存されていない（{p}）")
     return json.loads(p.read_text(encoding="utf-8"))
 
 
 def save(kind: str, data: dict) -> Path:
     p = _path(kind, data["id"])
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    part = p.with_name(p.name + ".part")
+    part.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    part.replace(p)
     return p
 
 
@@ -108,7 +116,7 @@ def body_plan(ident: str) -> dict:
     plans = json.loads((ROOT / "casts" / "body-plans.json").read_text(encoding="utf-8"))["plans"]
     key = load("characters", ident).get("body", "humanoid")
     if key not in plans:
-        raise SystemExit(f"体の設計図「{key}」は無い。選べるもの: {', '.join(plans)}")
+        raise BibleError(f"体の設計図「{key}」は無い。選べるもの: {', '.join(plans)}")
     return {"id": key, **plans[key]}
 
 
@@ -144,7 +152,10 @@ def _copy(src: str, kind: str, ident: str, stem: str) -> str:
     im = Image.open(src).convert("RGB")
     im.thumbnail((832, 1216))
     im.save(out, quality=88)
-    return str(out.relative_to(ROOT))
+    try:
+        return str(out.relative_to(ROOT))
+    except ValueError:
+        return str(out)   # 置き場（CD_BIBLE）が ROOT の外なら絶対の道で持つ（ROOT / 絶対の道 は絶対の道になる）
 
 
 def add_image(ident: str, role: str, src: str) -> str:
@@ -439,6 +450,9 @@ def expressions(ident: str, outdir: str, base: str | None = None, seed: int = 0,
     from PIL import Image
     sys.path.insert(0, str(Path(__file__).parent))
     import imgproc
+    plan = expressions_plan(ident, only)
+    if not plan:
+        raise BibleError(f"描く表情がありません（--only の指定を確かめてください: {', '.join(only or [])}）")
     out = Path(outdir)
     out.mkdir(parents=True, exist_ok=True)
     if base is None:
@@ -449,7 +463,7 @@ def expressions(ident: str, outdir: str, base: str | None = None, seed: int = 0,
     # 描き直すのは顔の枠（顔の 0.8 倍の余白）を拡大した絵だが、貼り戻すのは顔の範囲だけ。髪・襟巻き・鎧は基準の絵のまま
     box = imgproc.face_box(base, im, margin=0.8)
     if box is None:
-        raise SystemExit(f"顔が見つからない: {base}")
+        raise BibleError(f"顔が見つからない: {base}")
     mask = imgproc.face_mask(base, im)
     # 手本の色の絵があれば、顔の描き直しにも読ませる（表情を変えても顔つきを保つ）
     c = load("characters", ident)
@@ -458,7 +472,7 @@ def expressions(ident: str, outdir: str, base: str | None = None, seed: int = 0,
         import people
         people.use_reference()
     files = {}
-    for k, e in enumerate(expressions_plan(ident, only)):
+    for k, e in enumerate(plan):
         res = imgproc.face_redraw(im, box, e["prompt"], e["negative"], strength=strength, seed=seed + k, ref=ref, ref_scale=ref_scale, mask=mask)
         p = out / f"expr-{e['id']}.png"
         res.save(p)
@@ -546,7 +560,10 @@ def sheet(ident: str, out: str) -> dict:
     c = load("characters", ident)
 
     def img(rel):
-        return "data:image/jpeg;base64," + base64.b64encode((ROOT / rel).read_bytes()).decode()
+        p = ROOT / rel
+        if not p.is_file():
+            return ""   # 資料が指す絵がディスクに無いときは、その図だけ落として全体は組む
+        return "data:image/jpeg;base64," + base64.b64encode(p.read_bytes()).decode()
 
     e = html.escape
     rows = [("変えない見た目", c["look"]), ("いつもの服", c["outfit"]), ("描かせない言葉", c.get("negative") or "（無し）")]
@@ -560,13 +577,20 @@ def sheet(ident: str, out: str) -> dict:
         if k.startswith("scene-"):
             return "場面: " + places.get(k[6:], k[6:])
         return ROLE_JA.get(k, k)
-    figs = "".join(f'<figure><img src="{img(v)}" alt="{e(c["name"])}の{e(caption(k))}"><figcaption>{e(caption(k))}</figcaption></figure>'
-                   for k, v in c["images"].items())
+    def fig(k, v):
+        src = img(v)
+        return f'<figure><img src="{src}" alt="{e(c["name"])}の{e(caption(k))}"><figcaption>{e(caption(k))}</figcaption></figure>' if src else ""
+
+    def item_image(i):
+        src = img(i["image"]) if i.get("image") else ""
+        return f'<img src="{src}" alt="{e(i["name"])}" style="max-width:160px;display:block;margin-top:6px">' if src else ""
+
+    figs = "".join(fig(k, v) for k, v in c["images"].items())
     items = "".join(f'<li><b>{e(i["name"])}</b> <code>{e(i["tags"])}</code><br>{e(i.get("desc", ""))}'
                     + (f'<br>持ち方: <code>{e(i["hold"])}</code>' if i.get("hold") else "")
                     + (f'<br>大きさ: <code>{e(i["size"])}</code>' if i.get("size") else "")
                     + ''
-                    + (f'<img src="{img(i["image"])}" alt="{e(i["name"])}" style="max-width:160px;display:block;margin-top:6px">' if i.get("image") else "")
+                    + item_image(i)
                     + "</li>" for i in c["items"]) or "<li>（まだ無い）</li>"
     sw = "".join(f'<div class="sw"><i style="background:{e(h)}"></i><span>{e(h)}</span></div>' for h in c.get("palette", []))
     body = f"""<title>{e(c["name"])}</title>
@@ -662,4 +686,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except BibleError as e:
+        print(e, file=sys.stderr)
+        sys.exit(1)

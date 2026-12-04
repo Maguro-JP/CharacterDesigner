@@ -122,12 +122,14 @@ def _fill_characters(grid) -> None:
                 raw = z.read("thumb.png") if "thumb.png" in z.namelist() else b""
         except (OSError, KeyError, ValueError, zipfile.BadZipFile):
             continue
+        if not isinstance(man, dict):
+            continue
         item = QListWidgetItem(str(man.get("name", path.stem))[:10])
         pm = QPixmap()
         if raw and pm.loadFromData(raw):
             item.setIcon(QIcon(pm.scaled(176, 240, Qt.KeepAspectRatio, Qt.SmoothTransformation)))
         item.setData(Qt.UserRole + 1, str(path))
-        item.setToolTip(f"{man.get('name', '')}\n{man.get('profile', {}).get('look', '')}\n更新 {man.get('updated', '')}")
+        item.setToolTip(f"{man.get('name', '')}\n{(man.get('profile') or {}).get('look', '')}\n更新 {man.get('updated', '')}")
         grid.addItem(item)
 
 

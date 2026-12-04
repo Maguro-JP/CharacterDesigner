@@ -50,7 +50,7 @@ class Bible(unittest.TestCase):
         plan = bible.body_plan("k")
         self.assertEqual(plan["counts"]["脚（馬）"], 4)
         self.assertNotIn("脚", plan["counts"])            # ケンタウロスに人の脚は無い
-        with self.assertRaises(SystemExit):
+        with self.assertRaises(bible.BibleError):   # ライブラリは SystemExit でなく例外で知らせる
             bible.set_body("k", "nothing")
 
     def test_body_plans_keep_the_known_counts(self):

@@ -15,6 +15,12 @@ class VersionTest(unittest.TestCase):
         heads = re.findall(r"^## (\d+\.\d+\.\d+)", (ROOT / "CHANGELOG.md").read_text(encoding="utf-8"), re.M)
         self.assertEqual(heads[0], v)
 
+    def test_pyproject_matches_version(self):
+        import tomllib
+        v = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+        meta = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+        self.assertEqual(meta["project"]["version"], v)
+
 
 if __name__ == "__main__":
     unittest.main()
