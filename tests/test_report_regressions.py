@@ -112,6 +112,8 @@ class BibleErrorTest(unittest.TestCase):
         self.tmp = TemporaryDirectory()
         self.old_bible, self.old_root = bible.BIBLE, bible.ROOT
         bible.BIBLE = Path(self.tmp.name) / "bible"
+        # 別の試験が charadesign.bible() で ROOT を一時の置き場に向けたまま戻さないことがある。casts/ を読めるよう、製品の ROOT を明示する
+        bible.ROOT = Path(bible.__file__).resolve().parents[2]
         bible.new_character("k", "騎士", "1girl, brown hair", "silver armor")
 
     def tearDown(self):
