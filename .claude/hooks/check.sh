@@ -5,7 +5,7 @@
 set -uo pipefail
 input="$(cat)"
 # 自分が止めた直後の再実行では走らない（無限ループ防止）
-case "$input" in *'"stop_hook_active":true'*) exit 0;; esac
+if python3 -c 'import json, sys; sys.exit(0 if json.load(sys.stdin.buffer).get("stop_hook_active") else 1)' <<<"$input" 2>/dev/null; then exit 0; fi  # no-fake: ignore（読めない入力では、Traceback を出さずに、いつも通り走る）
 cd "$(git rev-parse --show-toplevel)"
 # コマンドが見つからなかったので何もしない。分かったら足す。
 exit 0
