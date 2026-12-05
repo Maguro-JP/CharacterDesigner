@@ -23,8 +23,8 @@ EXEMPT = {
 }
 
 PATTERNS = {
-    # 人の反応を主語にした書き方。「〜と言われたら」「〜と言われたとき」はスキルの起動条件なので通す
-    "利用者の発言や反応の引用": re.compile(r"(?:と|って)言われ(?!たら|たとき|ても)|指摘され|叱|怒られ|気持ち悪"),
+    # 人の反応を主語にした書き方。「〜と言われたら」「〜と言われたとき」はスキルの起動条件、「指摘されたら」は決まりの名前（指摘されたら直す）なので通す
+    "利用者の発言や反応の引用": re.compile(r"(?:と|って)言われ(?!たら|たとき|ても)|指摘され(?!たら|たとき|ても)|叱|怒られ|気持ち悪"),
     "文章を書いた AI のモデル名": re.compile(r"Claude (?:Opus|Sonnet|Haiku|Fable)"),
     "鍵の形の文字列": re.compile(r"sk-ant-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}"),
     "メールアドレス": re.compile(r"[\w.+-]+@(?!anthropic\.com)[\w-]+\.[a-z]{2,}"),
@@ -60,6 +60,9 @@ class RecordPolicyTest(unittest.TestCase):
         for kind, text in hits.items():
             self.assertTrue(PATTERNS[kind].search(text), kind)
         self.assertIsNone(PATTERNS["利用者の発言や反応の引用"].search("「描いて」と言われたら、まず描く"))
+        # 条件の形（決まりの名前）は通し、起きたことを書く形は今まで通り拾う
+        self.assertIsNone(PATTERNS["利用者の発言や反応の引用"].search("指摘されたら直す"))
+        self.assertTrue(PATTERNS["利用者の発言や反応の引用"].search("線が硬いと指摘された"))
 
 
 if __name__ == "__main__":
