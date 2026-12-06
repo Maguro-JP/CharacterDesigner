@@ -31,6 +31,10 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+# リポジトリ資源（casts/・styles/・tools/engine・.cache/engine）の置き場。ROOT はアプリから使うときに
+# データの置き場へ向け直される（chara_design.bible）が、資源はモジュールの置き場から決まるこちらで読む。
+# 同じ変数で両方を担うと、データの置き場へ向け直したあとに資源が見つからなくなっていた（D1 の切り分け）
+RESOURCE_ROOT = Path(__file__).resolve().parents[2]
 # 設定資料集の置き場。CD_BIBLE で切り替えると、物語の人物と混ぜずに別の題材（服装の図鑑の人物 casts/fashion-zukan）を
 # 同じ描く流れ（tools/gen/pipeline.py）に通せる
 BIBLE = Path(os.environ["CD_BIBLE"]) if os.environ.get("CD_BIBLE") else ROOT / "bible"
@@ -117,7 +121,7 @@ def set_eyes(ident: str, tags: str, notes: str = "") -> dict:
 
 def body_plan(ident: str) -> dict:
     """キャラクターの体の設計図（casts/body-plans.json）。body が無ければ人型。検品の棚卸しで部位の数を照らす"""
-    plans = json.loads((ROOT / "casts" / "body-plans.json").read_text(encoding="utf-8"))["plans"]
+    plans = json.loads((RESOURCE_ROOT / "casts" / "body-plans.json").read_text(encoding="utf-8"))["plans"]
     key = load("characters", ident).get("body", "humanoid")
     if key not in plans:
         raise BibleError(f"体の設計図「{key}」は無い。選べるもの: {', '.join(plans)}")
@@ -362,7 +366,7 @@ VIEWS = {
 BASE_COLORS = {"skin": "240,200,170", "top": "175,175,185", "bottom": "40,40,45"}
 
 
-GENRES = ROOT / "styles" / "genres.json"
+GENRES = RESOURCE_ROOT / "styles" / "genres.json"
 
 
 def genre(ident: str) -> dict:
@@ -380,7 +384,7 @@ def genre(ident: str) -> dict:
 def bpy_python() -> str:
     """Blender の部品（bpy 4.2、Python 3.11 向け）を動かす Python。描く部品（torch）と版が違うことがあるので
     tools/engine/setup.sh が入れたときの Python を .cache/engine/bpy/.python から読む。無ければ今の Python"""
-    p = ROOT / ".cache/engine/bpy/.python"
+    p = RESOURCE_ROOT / ".cache/engine/bpy/.python"
     return p.read_text(encoding="utf-8").strip() if p.exists() else sys.executable
 
 
@@ -390,7 +394,7 @@ def turnaround_plan(ident: str, outdir: str, seed: int = 0) -> dict:
     c = load("characters", ident)
     colors = {**BASE_COLORS, **c.get("turnaround", {})}
     base = str(Path(outdir) / "base")
-    cmd = [bpy_python(), str(ROOT / "tools/engine/turnaround.py"), base]
+    cmd = [bpy_python(), str(RESOURCE_ROOT / "tools/engine/turnaround.py"), base]
     for k in ("skin", "top", "bottom", "cape", "boots"):
         if colors.get(k):
             cmd += [f"--{k}", colors[k]]
@@ -421,8 +425,8 @@ def turnaround(ident: str, outdir: str, count: int = 2, seed: int = 0) -> dict:
     import subprocess
     plan = turnaround_plan(ident, outdir, seed)
     Path(outdir).mkdir(parents=True, exist_ok=True)
-    env = {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, (str(ROOT / ".cache/engine/bpy"), os.environ.get("PYTHONPATH"))))}
-    subprocess.run(plan["base_cmd"], check=True, env=env, cwd=ROOT)
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, (str(RESOURCE_ROOT / ".cache/engine/bpy"), os.environ.get("PYTHONPATH"))))}
+    subprocess.run(plan["base_cmd"], check=True, env=env, cwd=RESOURCE_ROOT)
     files = {}
     for v, kw in plan["views"].items():
         base, strength, s = kw.pop("base"), kw.pop("strength"), kw.pop("seed")

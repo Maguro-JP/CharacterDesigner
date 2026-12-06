@@ -327,6 +327,8 @@ class CharaWindowPart:
             return ""
         self._use_character(ch, str(out))
         self.notify("キャラクターを保存しました", "ok", f"{charafile.summary(ch)}: {out}")
+        for w in ch.get("warnings", []):   # .chara を作るときに読めなかった分（学習セットなど）は、黙らず知らせる
+            self.notify("保存しましたが、一部を読めませんでした", "info", w)
         return str(out)
 
     def charafile_export(self, path: str | None = None) -> str:
@@ -351,6 +353,8 @@ class CharaWindowPart:
             self.notify("書き出せませんでした", "error", str(e))
             return ""
         self.notify("キャラクターを書き出しました", "ok", str(out))
+        for w in ch.get("warnings", []):
+            self.notify("書き出しましたが、一部を読めませんでした", "info", w)
         return str(out)
 
     def charafile_close(self):
@@ -434,7 +438,11 @@ class CharaWindowPart:
         if self.busy("三面図"):
             return
         painter, ident = self._ready_painter(), getattr(self, "chara_id", "")
-        if painter is None or not ident:
+        if painter is None:
+            self.notify("三面図を描けませんでした", "info", "描くための模型の準備ができていません")
+            return
+        if not ident:
+            self.notify("三面図を描けませんでした", "info", "先に人物を選んでください")
             return
         self.activity.begin("三面図を描く", "キャラクターデザイン")
         seed = int(time.time()) % 100000
@@ -446,7 +454,11 @@ class CharaWindowPart:
         if self.busy("表情差分"):
             return
         painter, ident = self._ready_painter(), getattr(self, "chara_id", "")
-        if painter is None or not ident:
+        if painter is None:
+            self.notify("表情差分を描けませんでした", "info", "描くための模型の準備ができていません")
+            return
+        if not ident:
+            self.notify("表情差分を描けませんでした", "info", "先に人物を選んでください")
             return
         base = qimage_to_pil(self.canvas.flatten()).convert("RGB")
         mask = self._region_mask()

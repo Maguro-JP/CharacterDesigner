@@ -52,10 +52,7 @@ class CharaExtension:
         hooks = []
         registered = False
         try:
-            for name, fn in vars(CharaWindowPart).items():
-                if callable(fn) and not name.startswith("__"):
-                    setattr(window, name, types.MethodType(fn, window))
-                    bound.append(name)
+            bound = self._bind_methods(window)
             self._add_menu(window)
             self._add_file_items(window)
             self._add_library_tab(window)
@@ -116,6 +113,20 @@ class CharaExtension:
         self._bound = []
 
     @staticmethod
+    def _bind_methods(window) -> list:
+        """CharaWindowPart のメソッドを窓へ結び付ける。窓が既に持っている名前は上書きしない
+        （本体側に同名のメソッドができても、無言で本体の動きを変えてしまわないため）"""
+        bound = []
+        for name, fn in vars(CharaWindowPart).items():
+            if not callable(fn) or name.startswith("__"):
+                continue
+            if hasattr(window, name):
+                continue
+            setattr(window, name, types.MethodType(fn, window))
+            bound.append(name)
+        return bound
+
+    @staticmethod
     def _add_menu(window) -> None:
         window.chara_menu = QMenu(MENU, window)   # 窓を親にして作り、参照を持つ（文字だけで足すと中身ごと消えた）
         window.menuBar().insertMenu(window.logo_menu.menuAction(), window.chara_menu)
@@ -136,12 +147,11 @@ class CharaExtension:
     @staticmethod
     def _add_library_tab(window) -> None:
         """ライブラリーの置き場の .chara を並べるタブ。ダブルクリックで開き、その人物で描く"""
-        from atelier.panels.library_panel import _grid
         panel = window.library_panel
-        grid = _grid()
+        grid = _character_grid()
         grid.setToolTip("キャラクターファイル。ダブルクリックで開くと、その人物の設定・目・色・参考画像・LoRA で描きます")
         grid.itemDoubleClicked.connect(lambda it: window.charafile_open(it.data(Qt.UserRole + 1)))
-        panel.tabs.insertTab(2, grid, "キャラクター")   # 作品・資料の次、好みの前
+        panel.tabs.insertTab(_tab_insert_index(panel.tabs), grid, "キャラクター")   # 作品・資料の次、好みの前
         panel.characters = grid
         panel.refresh_characters = lambda: _fill_characters(grid)
         panel.refresh_hooks.append(panel.refresh_characters)
@@ -160,6 +170,35 @@ class CharaExtension:
         from character_designer import chara_design as charadesign
         ident = getattr(window, "chara_id", "")
         return ident, (charadesign.expression_files(ident) if ident else [])
+
+
+def _tab_insert_index(tabs) -> int:
+    """キャラクタータブを入れる位置。「好み」タブの前を名前で探す（位置を数で固定すると、
+    本体のタブ構成が変わったときに黙って違う場所へ入る）。「好み」が無ければ末尾"""
+    for i in range(tabs.count()):
+        if tabs.tabText(i) == "好み":
+            return i
+    return tabs.count()
+
+
+def _character_grid():
+    """ライブラリータブのグリッド。本体にグリッドを作る公開口が無いので、まず本体の _grid を借り、
+    読めなければ同じ見た目の物をこちらで作る（私的関数への直結だけにしないための予備）"""
+    try:
+        from atelier.panels.library_panel import _grid
+        return _grid()
+    except Exception:   # noqa: BLE001  本体の内部の置き場が変わっても、タブ自体は出せるようにする
+        from PySide6.QtCore import QSize
+        from PySide6.QtWidgets import QListView, QListWidget
+        v = QListWidget()
+        v.setViewMode(QListView.IconMode)
+        v.setIconSize(QSize(88, 120))
+        v.setGridSize(QSize(100, 150))
+        v.setResizeMode(QListView.Adjust)
+        v.setMovement(QListView.Static)
+        v.setContextMenuPolicy(Qt.CustomContextMenu)
+        v.setSelectionMode(QListWidget.ExtendedSelection)
+        return v
 
 
 def _fill_characters(grid) -> None:

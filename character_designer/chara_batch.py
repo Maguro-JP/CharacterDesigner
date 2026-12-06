@@ -33,17 +33,34 @@ def run_charas(jobs: list[dict], painter, seed: int = 0, what=("turnaround", "ex
         if j.get("error"):
             out["failed"].append((k, j["name"], j["error"]))
             continue
+        ident = None
         try:
             ident = charafile.to_bible(j["chara"], home)
-            for key in what:
+            for i, key in enumerate(what):
+                if i and stopped():   # 人物の合間だけでなく、追加資料の合間でも止まれるようにする
+                    raise Stopped()
                 say(f"一括生成 {k}/{len(jobs)}: {j['name']}の{dict((e[0], e[1]) for e in charadesign.EXTRAS)[key]}")
                 charadesign.run_extra(key, painter, ident, seed + k, say=say, home=home, size=size)
             charadesign.sync_chara(ident, j["path"], home)
             out["done"].append(j["path"])
         except Stopped:
+            # 途中まで描いた分は .chara へ戻してから止める（資料だけ進んで .chara と食い違うのを残さない）
+            if ident:
+                try:
+                    charadesign.sync_chara(ident, j["path"], home)
+                except Exception:   # noqa: BLE001  戻すのに失敗しても、止める動き自体は続ける
+                    pass
             out["stopped"] = True
             break
         except Exception as e:   # noqa: BLE001  1 人の失敗で残りを止めない
             from atelier.ai.engine import explain
-            out["failed"].append((k, j["name"], explain(e)))
+            note = ""
+            if ident:
+                # 部分的に成功した分は .chara へ戻し、資料と .chara の食い違いを残さない。戻せなければその旨を理由に残す
+                try:
+                    charadesign.sync_chara(ident, j["path"], home)
+                    note = "（途中までの生成結果は .chara に保存しました）"
+                except Exception:   # noqa: BLE001
+                    note = "（設定資料と .chara が食い違っている可能性があります）"
+            out["failed"].append((k, j["name"], explain(e) + note))
     return out

@@ -406,8 +406,8 @@ def sheet(ident: str, out_html: str, out_png: str, width: int = 2400) -> dict:
 # テーマは 3〜4 色・地の模様・書体だけを決める。
 # 二つを分けたのは、同じ「総覧型」でも騎士なら羊皮紙、整備士なら真鍮のように、人物ごとに見せ方を替えたいから。
 # 版は styles/sheet-formats/<名前>.json、テーマは styles/sheet-themes/<名前>.json に持つ。
-FORMATS_DIR = bible.ROOT / "styles" / "sheet-formats"
-THEMES_DIR = bible.ROOT / "styles" / "sheet-themes"
+FORMATS_DIR = bible.RESOURCE_ROOT / "styles" / "sheet-formats"
+THEMES_DIR = bible.RESOURCE_ROOT / "styles" / "sheet-themes"
 PANEL_KINDS = {"header", "hero", "turnaround", "poses", "expressions", "swatches", "notes", "callouts", "sharebar", "strip"}
 THEME_KEYS = {"name", "title", "mood", "fits", "colors", "motif", "font"}
 

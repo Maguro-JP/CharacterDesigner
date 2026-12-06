@@ -178,11 +178,13 @@ def from_bible(ident: str, home=None, loras=None) -> dict:
     if psd.is_file():
         files["sheet.psd"] = psd.read_bytes()
         m["sheet"] = "sheet.psd"
+    warnings = []
     try:
         from atelier.ai import references as refs
         sets = refs.RefSets().for_target("character", ident)
-    except Exception:   # 学習セットの記録が読めなくても、キャラクターは書く
+    except Exception as e:   # 学習セットの記録が読めなくても、キャラクターは書く。ただし無言で落とさず、理由を警告に残す
         sets = []
+        warnings.append(f"学習セットを読めなかったため、学習セットなしで書きました（{e}）")
     if sets:
         rs = sets[0]
         m["refset"] = {"name": rs["name"], "words": rs.get("words", ""), "images": []}
@@ -192,6 +194,8 @@ def from_bible(ident: str, home=None, loras=None) -> dict:
                 files[arc] = p.read_bytes()
                 m["refset"]["images"].append(arc)
     thumb(ch)
+    if warnings:
+        ch["warnings"] = warnings   # 呼び出し側（窓の保存・書き出し）が通知に出すための記録。manifest には入れない
     return ch
 
 
@@ -221,6 +225,17 @@ def to_bible(ch: dict, home=None) -> str:
         c["images"][role] = str(dst.relative_to(root))
     if m.get("sheet"):
         (b.BIBLE / "characters" / f"{ident}-sheet.psd").write_bytes(files[m["sheet"]])
+    # 資料側だけにあった絵・欄は、上書きで無言に消さない（道具側で描き足した三面図や、資料で直した設定が
+    # .chara を開いただけで消えていた。一括生成の開始時の上書きも同じ経路を通る）
+    try:
+        old = b.load("characters", ident)
+    except Exception:   # noqa: BLE001  既存の資料が無い・読めないときは、新しい中身のまま書く
+        old = None
+    if old:
+        for role, rel in (old.get("images") or {}).items():
+            c["images"].setdefault(role, rel)
+        for key, value in old.items():
+            c.setdefault(key, value)
     b.save("characters", c)
     rs = m.get("refset") or {}
     if rs.get("images"):
