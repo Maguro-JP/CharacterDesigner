@@ -48,19 +48,72 @@ class CharaExtension:
 
     def attach(self, window) -> None:
         # 窓のメソッドとして呼ばれていた名前（w.chara_design、w.charafile_open など）をそのまま使えるよう、窓の物に結び付ける
-        for name, fn in vars(CharaWindowPart).items():
-            if callable(fn) and not name.startswith("__"):
-                setattr(window, name, types.MethodType(fn, window))
-        self._add_menu(window)
-        self._add_file_items(window)
-        self._add_library_tab(window)
-        window.studio_hooks.append(lambda studio: self._give_character(window, studio))
-        window.expression_sources.append(lambda: self._expressions(window))
-        modes.register(MODE, dict(MODE_SPEC, tour=_mode_tour), after="illustrator")
-        window.add_mode(MODE)
+        bound = []
+        hooks = []
+        registered = False
+        try:
+            for name, fn in vars(CharaWindowPart).items():
+                if callable(fn) and not name.startswith("__"):
+                    setattr(window, name, types.MethodType(fn, window))
+                    bound.append(name)
+            self._add_menu(window)
+            self._add_file_items(window)
+            self._add_library_tab(window)
+            give = lambda studio: self._give_character(window, studio)   # noqa: E731
+            expr = lambda: self._expressions(window)   # noqa: E731
+            window.studio_hooks.append(give)
+            window.expression_sources.append(expr)
+            hooks = [(window.studio_hooks, give), (window.expression_sources, expr)]
+            modes.register(MODE, dict(MODE_SPEC, tour=_mode_tour), after="illustrator")
+            registered = True
+            window.add_mode(MODE)
+        except Exception:
+            # 途中で失敗したら、付けた分を巻き戻してから投げ直す（半端な状態のまま再試行すると二重に付いていた）
+            for lst, fn in hooks:
+                if fn in lst:
+                    lst.remove(fn)
+            if registered:
+                modes.unregister(MODE)
+            for name in bound:
+                try:
+                    delattr(window, name)
+                except AttributeError:
+                    pass
+            menu = getattr(window, "chara_menu", None)
+            if menu is not None:
+                try:
+                    window.menuBar().removeAction(menu.menuAction())
+                except Exception:   # noqa: BLE001  巻き戻しの失敗で元の例外を隠さない
+                    pass
+                window.chara_menu = None
+            raise
+        self._window = window
+        self._hooks = hooks
+        self._bound = bound
 
     def unload(self) -> None:
         modes.unregister(MODE)
+        window = getattr(self, "_window", None)
+        if window is None:
+            return
+        for lst, fn in getattr(self, "_hooks", []):
+            if fn in lst:
+                lst.remove(fn)
+        menu = getattr(window, "chara_menu", None)
+        if menu is not None:
+            try:
+                window.menuBar().removeAction(menu.menuAction())
+            except Exception:   # noqa: BLE001
+                pass
+            window.chara_menu = None
+        for name in getattr(self, "_bound", []):
+            try:
+                delattr(window, name)
+            except AttributeError:
+                pass
+        self._window = None
+        self._hooks = []
+        self._bound = []
 
     @staticmethod
     def _add_menu(window) -> None:

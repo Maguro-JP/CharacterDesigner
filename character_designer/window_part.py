@@ -153,7 +153,11 @@ class CharaWindowPart:
         painter = self._ready_painter() if needs_painter else None
         if needs_painter and painter is None:
             return False
-        path = getattr(self, "chara_file_path", "") or ""
+        # 開いている .chara が選んだ人物の物であるときだけ、そこへ書き戻す（chara_sheet_psd と同じガード）。
+        # 別人を開いたまま別の人物の追加資料を作ると、別人の .chara が選んだ人物の内容で上書きされていた
+        opened = getattr(self, "chara_file", None)
+        path = (getattr(self, "chara_file_path", "") or "") if opened and \
+            (opened.get("manifest") or {}).get("id") == ident else ""
         seed = int(time.time()) % 100000
         self.activity.begin(label, "キャラクターデザイン")
 
@@ -307,7 +311,11 @@ class CharaWindowPart:
 
     def charafile_save(self, path: str | None = None) -> str:
         from character_designer import chara_file as charafile
-        ch = self._charafile_current()
+        try:
+            ch = self._charafile_current()
+        except (OSError, ValueError) as e:   # 資料の読み取り・絵の読み取りの失敗も、保存の失敗と同じく通知に変える
+            self.notify("保存できませんでした", "error", str(e))
+            return ""
         if ch is None:
             return ""
         path = path if isinstance(path, str) and path else (getattr(self, "chara_file_path", "") or
@@ -330,7 +338,11 @@ class CharaWindowPart:
                                                   f"キャラクターファイル (*{charafile.SUFFIX})")
             if not path:
                 return ""
-        ch = self._charafile_current()
+        try:
+            ch = self._charafile_current()
+        except (OSError, ValueError) as e:   # 資料の読み取り・絵の読み取りの失敗も、書き出しの失敗と同じく通知に変える
+            self.notify("書き出せませんでした", "error", str(e))
+            return ""
         if ch is None:
             return ""
         try:
@@ -461,12 +473,12 @@ class CharaWindowPart:
         if not ident:
             return ""
         layout = layout or str(self.layout_store.value("sheet_layout", charadesign.SHEET_LAYOUT) or charadesign.SHEET_LAYOUT)
-        bible = charadesign.bible()
         try:
+            bible = charadesign.bible()
             out = charadesign.write_sheet_psd(ident, layout=layout if layout in charadesign.SHEET_LAYOUTS else charadesign.SHEET_LAYOUT)
             if getattr(self, "chara_file_path", "") and getattr(self, "chara_id", "") == ident:
                 charadesign.sync_chara(ident, self.chara_file_path)
-        except (charadesign.NotReady, OSError, SystemExit, bible.BibleError) as e:
+        except (charadesign.NotReady, OSError, SystemExit, ValueError) as e:   # BibleError と color_name の ValueError も通知に変える
             self.notify("キャラクターシートを作れませんでした", "info", str(e))
             return ""
         self._open_sheet(out)
@@ -494,10 +506,9 @@ class CharaWindowPart:
         ident = getattr(self, "chara_id", "")
         if not ident:
             return None
-        bible = charadesign.bible()
         try:
             path = charadesign.write_sheet(ident)
-        except (charadesign.NotReady, OSError, SystemExit, bible.BibleError) as e:
+        except (charadesign.NotReady, OSError, SystemExit, ValueError) as e:   # BibleError も通知に変える
             self.notify("設定資料を開けませんでした", "error", str(e))
             return None
         from PySide6.QtCore import QUrl

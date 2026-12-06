@@ -21,8 +21,8 @@ from pathlib import Path
 FORMAT = "chatdraw.character"
 VERSION = 2
 SUFFIX = ".chara"
-# 設定資料集の文字の欄のうち、profile に持たないもの（ほかの欄で持つ）
-_OWN = ("id", "images", "items", "eyes", "expressions", "palette", "loras", "words")
+# 設定資料集の文字の欄のうち、profile に持たないもの（ほかの欄で持つ）。qc は検品の内部記録なので .chara には入れない
+_OWN = ("id", "images", "items", "eyes", "expressions", "palette", "loras", "words", "qc")
 
 
 class BadFile(ValueError):
@@ -39,7 +39,17 @@ def library_dir(home=None) -> Path:
 
 def files_in_library(home=None) -> list[Path]:
     d = library_dir(home)
-    return sorted(d.glob(f"*{SUFFIX}"), key=lambda p: p.stat().st_mtime, reverse=True) if d.is_dir() else []
+    if not d.is_dir():
+        return []
+
+    def mtime(p: Path):
+        try:
+            return p.stat().st_mtime
+        except OSError:
+            return None   # 並べ替えの最中に消えたファイルは、その 1 件だけ飛ばして一覧全体は落とさない
+
+    pairs = [(mtime(p), p) for p in d.glob(f"*{SUFFIX}")]
+    return [p for t, p in sorted((x for x in pairs if x[0] is not None), key=lambda x: x[0], reverse=True)]
 
 
 def new(name: str, look: str = "", outfit: str = "", **profile) -> dict:
@@ -82,9 +92,12 @@ def _version(man: dict) -> int:
     それ以外は今の版として読む（前に load は 0、migrate は 1 と食い違い、版の無い今の形が版 1 として移行されて中身を取りこぼした）"""
     raw = man.get("version", 1 if "character" in man else VERSION)
     try:
-        return int(raw)
+        v = int(raw)
     except (TypeError, ValueError):
         raise BadFile(f"manifest の version が読めません（{raw!r}）") from None
+    if v < 1:
+        raise BadFile(f"manifest の version が不正です（{v}）。1 以上の版でなければ読めません")
+    return v
 
 
 def load(path) -> dict:
@@ -103,6 +116,8 @@ def load(path) -> dict:
     if v > VERSION:
         raise BadFile(f"新しい版（{v}）のキャラクターファイルです。アプリを新しくしてから開いてください")
     man, files = migrate(man, files)
+    if not str(man.get("name") or "").strip():
+        raise BadFile(f"キャラクターファイルに名前がありません（{path.name}）")
     missing = [p for p in _referenced(man) if p not in files]
     if missing:
         raise BadFile("manifest が指す絵が中身にありません: " + ", ".join(missing))
@@ -121,6 +136,9 @@ def migrate(man: dict, files: dict) -> tuple[dict, dict]:
         m.update(id=c.get("id", ""), created=man.get("created", m["created"]),
                  eyes=c.get("eyes", m["eyes"]), expressions=c.get("expressions", []), items=c.get("items", []),
                  palette=c.get("palette", []), images=dict(c.get("images", {})),
+                 # LoRA の参照と学習セットは移行で落とさない（開いて保存し直すだけで記録が消えていた）
+                 loras=list(man.get("loras") or c.get("loras") or []),
+                 refset=man.get("refset") or c.get("refset") or m["refset"],
                  words={"prompt": "", "negative": c.get("negative", "")})
         if "sheet.psd" in files:
             m["sheet"] = "sheet.psd"
@@ -145,7 +163,9 @@ def from_bible(ident: str, home=None, loras=None) -> dict:
     ch = new(c.get("name", ident), c.get("look", ""), c.get("outfit", ""),
              **{k: v for k, v in c.items() if k not in _OWN + ("name", "look", "outfit")})
     m, files = ch["manifest"], ch["files"]
-    m.update(id=ident, eyes=c.get("eyes", {"tags": "", "notes": ""}), expressions=b.expressions_of(ident),
+    # expressions は人物固有の分だけを持つ（既定の 8 種は bible.DEFAULT_EXPRESSIONS が常に足す。
+    # 往復のたびに既定が「固有の表情」として資料へ固定されるのを防ぐ）
+    m.update(id=ident, eyes=c.get("eyes", {"tags": "", "notes": ""}), expressions=c.get("expressions", []),
              items=c.get("items", []), palette=c.get("palette", []), loras=list(loras if loras is not None else c.get("loras", [])),
              words=dict(c.get("words") or {"prompt": "", "negative": c.get("negative", "")}))
     for role, rel in c.get("images", {}).items():

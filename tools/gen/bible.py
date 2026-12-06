@@ -50,7 +50,11 @@ def load(kind: str, ident: str) -> dict:
     p = _path(kind, ident)
     if not p.exists():
         raise BibleError(f"{kind} の {ident} は保存されていない（{p}）")
-    return json.loads(p.read_text(encoding="utf-8"))
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except (ValueError, UnicodeDecodeError) as e:
+        # 壊れた JSON も、ライブラリの約束どおり BibleError で知らせる（窓側は BibleError だけを捕まえる経路がある）
+        raise BibleError(f"{kind} の {ident} の資料が壊れています（{p}: {e}）") from e
 
 
 def save(kind: str, data: dict) -> Path:
@@ -519,7 +523,7 @@ ROLE_JA = {"color": "色の手本", "lineart": "線画", "colored-lineart": "線
 
 
 # 設定資料の「ポーズ」と「髪型差分」。設定資料集に poses / hairstyles が無ければ既定を使う。
-# 既定のポーズは資料の決まり（立ち・歩き・役どころの動作・持ち物を使う）に合わせる
+# 既定のポーズは資料の決まり（立ち・歩き・役どころの動作の 3 種）に合わせる
 DEFAULT_POSES = [
     {"id": "stand", "name": "立ち", "tags": "standing, relaxed pose, arms at sides"},
     {"id": "walk", "name": "歩き", "tags": "walking, mid-stride, one foot forward"},

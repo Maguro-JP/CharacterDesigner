@@ -77,7 +77,15 @@ def characters(home=None) -> list[dict]:
     """保存した設定資料（id と名前）。新しい順"""
     import json
     folder = _home(home) / "bible" / "characters"
-    files = sorted(folder.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True) if folder.exists() else []
+
+    def mtime(p: Path):
+        try:
+            return p.stat().st_mtime
+        except OSError:
+            return None   # 並べ替えの最中に消えた 1 件で一覧全体を落とさない（chara_file.files_in_library と同じ）
+
+    files = [p for t, p in sorted(((mtime(p), p) for p in folder.glob("*.json")), key=lambda x: x[0] or 0, reverse=True)
+             if t is not None] if folder.exists() else []
     out = []
     for p in files:
         try:
@@ -198,12 +206,15 @@ def face_mask(image, boxes):
 def draw_expressions(painter, ident: str, base, mask, seed: int = 0, only=None, say=lambda msg: None,
                      strength: float = EXPR_STRENGTH, home=None) -> dict:
     """表情差分を描いて設定資料に置く。base（PIL）の mask（白が顔）の中だけを表情ごとに描き直し、外は base のまま"""
-    from atelier.ai.finishers import keep_outside
     _need(painter, "表情差分")
     if mask is None or mask.convert("L").getbbox() is None:
         raise NotReady("顔が見つかりませんでした。顔を選択範囲か赤ペンで囲んでから、もう一度選んでください")
     b = bible(home)
     plan = b.expressions_plan(ident, only)
+    if not plan:
+        # bible 側の expressions と同じく、対象が 0 件なら空の結果で成功扱いにせず理由のある例外で止める
+        raise NotReady(f"描く表情がありません（指定を確かめてください: {', '.join(only or [])}）")
+    from atelier.ai.finishers import keep_outside
     src = base.convert("RGB")
     out = {}
     for k, e in enumerate(plan, 1):
@@ -513,7 +524,7 @@ def _base_words(c: dict) -> str:
 
 
 def draw_poses(painter, ident: str, seed: int = 0, size=None, say=lambda m: None, home=None) -> dict:
-    """ポーズ差分（pose-<id>）。設定に poses が無ければ既定の 4 種（立ち・歩き・役どころの動作・持ち物を使う）"""
+    """ポーズ差分（pose-<id>）。設定に poses が無ければ既定の 3 種（立ち・歩き・役どころの動作）"""
     _need(painter, "ポーズ差分")
     b = bible(home)
     c = b.load("characters", ident)
@@ -705,7 +716,7 @@ EXTRAS = [
     ("turnaround", "三面図", "正面・左・背面を同じ種で描きます", "全身の四面図: 正面・背面・左"),
     ("fourview", "四面図", "正面・左・背面・右を同じ種で描きます（左右は裏返さずに描きます）", "全身の四面図"),
     ("expressions", "表情差分", "正面の絵の顔の中だけを、表情ごとに描き直します。顔の外は変えません", "胸から上: 表情差分"),
-    ("poses", "ポーズ差分", "立ち・歩き・役どころの動作・持ち物を使う、を全身で描きます", "ポーズ"),
+    ("poses", "ポーズ差分", "立ち・歩き・役どころの動作を全身で描きます", "ポーズ"),
     ("hairstyles", "髪型差分", "書いた髪型ごとに胸から上を描きます", "胸から上: 髪型差分"),
     ("outfits", "服の差分", "書いた服ごとに全身を描き、いつもの服の部位を拡大で描きます", "服・装飾・武装: 服の部位の拡大"),
     ("items", "持ち物の設定", "持ち物ごとに、人を描かずに物だけを描きます", "服・装飾・武装: 持ち物の拡大"),
@@ -813,10 +824,22 @@ def make_design(painter, spec: dict, seed: int = 0, say=lambda msg: None, home=N
 
     # 1. 設定を書く
     ident = spec.get("id") or slug(spec.get("name", ""), home)
+    try:
+        old = b.load("characters", ident)
+    except Exception:   # noqa: BLE001  まだ無い人物なら引き継ぐ物は無い
+        old = None
     b.new_character(ident, spec.get("name", "") or ident, spec["look"], spec.get("outfit", ""),
                     negative=spec.get("negative", ""), notes=spec.get("notes", ""))
     c = b.load("characters", ident)
     c.update({k: spec[k] for k in PROFILE_KEYS if spec.get(k)})
+    if old:
+        # 既存人物の描き直しでは、new_character の初期化で消える既にある中身（絵・持ち物・色見本・
+        # 固有の表情・髪型やポーズの差分など）を引き継ぐ。三面図の描画が途中で失敗しても消えたままにしない
+        for k, v in old.items():
+            if k in ("name", "look", "outfit", "negative", "notes", *PROFILE_KEYS):
+                continue
+            if v not in (None, "", [], {}) and c.get(k) in (None, "", [], {}):
+                c[k] = v
     b.save("characters", c)
     step(0, ident)
     # 2. 目と表情を決める（表情は既定の 8 種に、spec の固有の表情を重ねる）

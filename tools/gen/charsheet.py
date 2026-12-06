@@ -5,7 +5,7 @@
 
   1. 基本情報     名前・年齢・身長と頭身・役割・性格・背景設定
   2. 全身の四面図  正面・背面・左・右（左右は持ち物や髪の結び方が違うので、片方を裏返して作らない）
-  3. ポーズ       立ち・歩き・役どころの動作・持ち物を使う、の 3 種以上
+  3. ポーズ       立ち・歩き・役どころの動作などの 3 種以上
   4. 胸から上     表情差分 8 種以上、髪型差分 2 種以上
   5. 詳細         目の拡大、髪の拡大
   6. 服・装飾・武装 部位ごとの拡大（1 つ以上）と、持ち物ごとの拡大
@@ -62,7 +62,10 @@ def status(ident: str) -> dict:
     c = bible.load("characters", ident)
     out = {}
     for key, title, fields, roles in SECTIONS:
-        miss = [FIELD_JA.get(f, f) for f in fields if not c.get(f)]
+        # 表情の一覧は、固有の物が無ければ既定の 8 種（bible.expressions_of）がそのまま使える。
+        # 生の欄の有無だけで見ると、既定で描いた通常の流れでも永遠に「足りない」ままになっていた
+        miss = [FIELD_JA.get(f, f) for f in fields
+                if not c.get(f) and not (f == "expressions" and bible.DEFAULT_EXPRESSIONS)]
         for prefix, least, what in roles:
             need = len(c.get("items", [])) if prefix == "detail-item-" else least
             have = len(_roles(c, prefix))
