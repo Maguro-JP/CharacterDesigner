@@ -4,6 +4,8 @@ CharacterDesigner は、ペイントソフト [AtelIer](https://github.com/Magur
 
 アプリそのもの（描く道具、AI で描く仕組み、配る Setup.exe）は AtelIer にあります。このリポジトリは拡張のパッケージ `character_designer/` と、キャラクターデザインの資料（`bible/`、`characters/`、`designs/`、`templates/`、`library/`）を持ちます。
 
+![画面: AtelIer 上でキャラクターを描く様子](docs/images/chatdraw-main.jpg)
+
 ## 入れ方と使い方
 
 ```bash
