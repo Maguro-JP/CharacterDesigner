@@ -57,7 +57,9 @@ class CharaWindowPart:
             lib = charafile.files_in_library()
         except OSError:
             pass
-        now = getattr(self, "chara_id", "") or (saved[0]["id"] if saved else "")
+        now = getattr(self, "chara_id", None)
+        if now is None:
+            now = saved[0]["id"] if saved else ""
         self.chara_id = now
         if saved or lib:
             pick = sub("使う人物")
@@ -96,8 +98,14 @@ class CharaWindowPart:
         add(m, "学習セット…", self.open_refsets, "模型ごと・キャラクターごとに参考画像の組を残します。描くときは参考画像（IP-Adapter）で見た目を寄せます", False)
 
     def _chara_pick(self, ident: str):
-        self.chara_id = ident
-        self.statusBar().showMessage(f"使う人物: {ident}", 5000)
+        from character_designer import chara_design as charadesign
+        from character_designer import chara_file as charafile
+        try:
+            ch = charafile.from_bible(ident)
+        except (OSError, ValueError, charadesign.NotReady) as exc:
+            self.notify("キャラクターを選べませんでした", "error", str(exc))
+            return
+        self._use_character(ch, str(charafile.library_dir() / f"{ident}{charafile.SUFFIX}"), saved_id=ident)
 
     def _chara_need(self) -> str:
         """使う人物の id。まだ無ければ、新しく作るか開くかを聞く（やめたら空）"""
@@ -243,10 +251,10 @@ class CharaWindowPart:
             return None
         return {k: (b.toPlainText() if k == "backstory" else b.text()).strip() for k, b in boxes.items()}
 
-    def _use_character(self, ch: dict, path: str = ""):
+    def _use_character(self, ch: dict, path: str = "", *, saved_id: str = ""):
         """開いた人物を描く言葉と部品に入れる（studio.character）。設定資料集にも書き戻し、キャラデザの欄の「使う人物」にする"""
         from character_designer import chara_file as charafile
-        self.chara_id = charafile.to_bible(ch)
+        self.chara_id = saved_id or charafile.to_bible(ch)
         self.chara_file, self.chara_file_path = ch, path or ch.get("path", "")
         self.studio.character = charafile.for_studio(ch)
         _chosen, gone = charafile.lora_choice(ch)
@@ -358,6 +366,7 @@ class CharaWindowPart:
         return str(out)
 
     def charafile_close(self):
+        self.chara_id = ""
         self.chara_file, self.chara_file_path = None, ""
         self.studio.character = None
         self.statusBar().showMessage("キャラクターの設定を描く言葉に足すのをやめました", 6000)
