@@ -348,19 +348,33 @@ def _text_block(title: str, rows: list[tuple[str, str]], width: int = 760, swatc
 
 
 def _captioned(im, caption: str, h: int):
-    """絵を高さ h に縮め、下に名前を書いた 1 枚"""
+    """絵を高さ h に縮め、絵が細くても下の名前を切らない"""
+    from math import ceil
     from PIL import Image, ImageDraw
     im = im.convert("RGBA")
-    w = max(1, round(im.width * h / im.height))
-    px = max(CAPTION_PX, h // 22)   # 高い段は縮めて並べるので、字も段の高さに合わせて大きくする（小さすぎて読めなかった）
-    out = Image.new("RGBA", (w, h + px + 12), (255, 255, 255, 0))
-    out.paste(im.resize((w, h), Image.LANCZOS), (0, 0))
-    d = ImageDraw.Draw(out)
+    figure_w = max(1, round(im.width * h / im.height))
+    px = max(CAPTION_PX, h // 22)   # 高い段は縮めて並べるので、字も段の高さに合わせて大きくする
     f = _font(px)
-    tw = d.textlength(caption, font=f)
-    d.text(((w - tw) / 2, h + 4), caption, font=f, fill=(40, 40, 40, 255))
+    probe = ImageDraw.Draw(Image.new("L", (1, 1)))
+    tw = probe.textlength(caption, font=f) if "\n" not in caption else 0
+    left, _, right, _ = probe.textbbox(((figure_w - tw) / 2, 0), caption, font=f)
+    w = figure_w
+    if "\n" not in caption and left >= 0 and right <= w:  # 収まる名前は従来と同じ位置・寸法
+        lines = [caption]
+        line_step = px
+    else:
+        # 長い名前だけでシート全体が細く縮まないよう、広げる幅に上限を置く。
+        advances = [probe.textlength(line, font=f) for line in caption.split("\n")]
+        w = max(w, min(ceil(max(advances)) + SHEET_PAD * 2, h * 2))
+        lines = _wrap(probe, caption, f, max(1, w - SHEET_PAD * 2))
+        line_step = px + 8
+    out = Image.new("RGBA", (w, h + px + 12 + (len(lines) - 1) * line_step), (255, 255, 255, 0))
+    out.paste(im.resize((figure_w, h), Image.LANCZOS), ((w - figure_w) // 2, 0))
+    d = ImageDraw.Draw(out)
+    for i, line in enumerate(lines):
+        tw = d.textlength(line, font=f)
+        d.text(((w - tw) / 2, h + 4 + i * line_step), line, font=f, fill=(40, 40, 40, 255))
     return out
-
 
 def _strip(pics, h: int):
     """名前付きの絵を横に並べた 1 枚（区画の中の並び）と、並べた位置"""
