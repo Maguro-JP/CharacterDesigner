@@ -103,6 +103,44 @@ class EyeDesignTest(unittest.TestCase):
                 with self.assertRaises(StopBeforePaint):
                     chara_design.make_design(FakePainter(), {"name":"Eye Check","look":"brown hair","eye_design":pair}, home=path)
 
+    def test_regeneration_preserves_existing_eye_data_without_a_new_choice(self):
+        from copy import deepcopy
+        from character_designer import chara_design
+
+        class StopBeforePaint(Exception):
+            pass
+
+        for case in ("no-choice", "unknown-pattern"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as d:
+                path = Path(d)
+                b = chara_design.bible(path)
+                ident = "eyes-existing"
+                b.new_character(ident, "Eye Check", "brown hair", "")
+                pair = self.pair()
+                if case == "unknown-pattern":
+                    pair["right"]["pattern"] = "future-pattern"
+                old_eyes = dict(tags="", notes="keep notes", design=pair, future={"revision": 2})
+                old = b.load("characters", ident)
+                old["eyes"] = deepcopy(old_eyes)
+                b.save("characters", old)
+                png = path / "test-preview.png"
+                png.write_bytes(eye_design.png(self.pair()))
+                b.add_image(ident, eye_design.ROLE, str(png))
+                before = b.load("characters", ident)["images"][eye_design.ROLE]
+
+                def before_paint(painter, ident, seed, **kwargs):
+                    record = b.load("characters", ident)
+                    self.assertEqual(record["eyes"], old_eyes)
+                    self.assertEqual(record["images"][eye_design.ROLE], before)
+                    raise StopBeforePaint
+
+                spec = {"id": ident, "name": "Eye Check", "look": "black hair", "eyes": ""}
+                if case == "unknown-pattern":
+                    spec["eye_design"] = pair
+                with mock.patch.object(chara_design, "draw_turnaround", side_effect=before_paint):
+                    with self.assertRaises(StopBeforePaint):
+                        chara_design.make_design(FakePainter(), spec, home=path)
+
     def test_legacy_and_bad_design_do_not_get_replaced(self):
         old = chara_file.new("テスト", "short hair")
         pair = self.pair()

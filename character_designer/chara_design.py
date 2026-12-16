@@ -847,6 +847,9 @@ def make_design(painter, spec: dict, seed: int = 0, say=lambda msg: None, home=N
                 continue
             if v not in (None, "", [], {}) and c.get(k) in (None, "", [], {}):
                 c[k] = v
+    # Retain structured eye choices this version may not recognize.
+    if isinstance((old or {}).get("eyes"), dict):
+        c["eyes"] = dict(old["eyes"])
     b.save("characters", c)
     step(0, ident)
     # 2. 目と表情を決める（表情は既定の 8 種に、spec の固有の表情を重ねる）
