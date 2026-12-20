@@ -7,6 +7,8 @@
   03 四面図と色: 同じ縮尺の向きの図と高さの線、色指定の表
   04 表情と線画: 表情の差分と線画
 
+省略するページが出力先に残っている場合は、混在を避けるため別の --out を指定する。
+
 1枚の版に全部を詰めると、どの欄も小さくなり、姿の設計（服の作り、持ち物の付け方）が読めなかった。
 設定資料は描く人が同じ人物を描き直すための資料なので、作りの頁を中心に置き、扉と表情はそれを挟む。
 """
@@ -303,14 +305,23 @@ def build(ident, out_dir):
     th = _theme(c)
     hero, src, figs = _hero_file(ident, c)
     out_dir = Path(out_dir)
+    pages = [("01-cover.png", page_cover, (ident, c, th, hero), True),
+             ("02-design.png", page_design, (ident, c, th, hero, src), hero is not None),
+             ("03-turnaround.png", page_turn, (ident, c, th, figs), bool(figs)),
+             ("04-expressions.png", page_faces, (ident, c, th),
+              bool(cs._expr_list(ident, c) or c.get("images", {}).get("lineart")))]
+    # An existing optional page might be a user file. Refuse to mix it
+    # into this export rather than deleting/moving something we don't own.
+    stale = [name for name, _, _, active in pages
+             if not active and ((out_dir / name).exists() or (out_dir / name).is_symlink())]
+    if stale:
+        raise FileExistsError(f"今回の出力対象外のページが既にあります: {', '.join(stale)}。"
+                              "既存ファイルは変更していません。別の --out を指定してください。")
     made = []
-    page_cover(ident, c, th, hero, out_dir / "01-cover.png"); made.append("01-cover.png")
-    if hero is not None:
-        page_design(ident, c, th, hero, src, out_dir / "02-design.png"); made.append("02-design.png")
-    if figs:
-        page_turn(ident, c, th, figs, out_dir / "03-turnaround.png"); made.append("03-turnaround.png")
-    if cs._expr_list(ident, c) or c.get("images", {}).get("lineart"):
-        page_faces(ident, c, th, out_dir / "04-expressions.png"); made.append("04-expressions.png")
+    for name, render, args, active in pages:
+        if active:
+            render(*args, out_dir / name)
+            made.append(name)
     return made
 
 
@@ -320,7 +331,11 @@ def main():
     ap.add_argument("--out")
     a = ap.parse_args()
     out = a.out or ROOT / "library" / "sheets" / "book" / a.ident
-    print("\n".join(build(a.ident, out)))
+    try:
+        made = build(a.ident, out)
+    except FileExistsError as exc:
+        ap.exit(1, f"{exc}\n")
+    print("\n".join(made))
 
 
 if __name__ == "__main__":
