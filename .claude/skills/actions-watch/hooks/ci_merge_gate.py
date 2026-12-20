@@ -13,7 +13,8 @@ Actions の無いリポジトリは通知が来ないので、次のどちらか
 gh api の PR の作成とマージは、pr_gate.py が見ない形なので、ここで 2 つを足して見る。
   - 方針（.claude/policy）で人の返事が要るリポジトリのマージは、最後の人の発言がそのマージを認めているか
   - 出す先頭（作成はブランチの先頭、マージは -f sha=）で、precheck が通った記録があるか（ci_state.stamp_for）。
-    手元にそのリポジトリの木が無いとき、先頭が分からないときは、判定できないので止めない
+    手元にそのリポジトリの木が無いとき、先頭が分からないときは、判定できないので止めない。
+    落ちた記録を知って出すときは、コマンドの末尾に「# precheck 94/95」（記録と同じ数）を書けば通す
 
 環境変数:
   ACTIONS_WATCH_OFF=1   止める
@@ -29,33 +30,31 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import ci_state  # noqa: E402
 
 
-def unchecked(repo: str, sha: str, cwd: str, st: dict, n=None) -> str:
+def unchecked(repo: str, sha: str, cwd: str, cmd: str) -> str:
     """その先頭で precheck が通った記録が無ければ、理由。あれば空。
     手元にそのリポジトリの木が無いとき、先頭が分からないときは、判定できないので空（分からないことで止めない）。
-    落ちた記録は、返答に ❌ の行で結果を書いていれば止めない（黙って出すことだけを止める）。"""
+    落ちた記録は、コマンドに落ちた数の注記（# precheck 94/95。記録と同じ数）があれば止めない（黙って出すことだけを止める）。"""
     if not sha or not ci_state.tree_for(repo, cwd):
         return ""
     ok, why = ci_state.stamp_for(repo, sha)
-    if ok or (why.startswith("落ちた") and ci_state.says_precheck_failed(st, repo, n)):
+    count = ci_state.stamp_count(repo)
+    if ok or (why.startswith("落ちた") and ci_state.acknowledged(cmd, count)):
         return ""
+    if why.startswith("落ちた") and count:
+        why += f"。直すか、結果を知って出すなら、コマンドの末尾に「# precheck {count}」と書き、返答の最後に「❌ precheck: …」の行を書く"
     return why
 
 
 def create_gate(d: dict, repo: str, cmd: str) -> int:
     """gh api の PR の作成: 出すブランチの先頭で precheck が通った記録が無ければ止める。
     pr_gate.py は MCP と gh pr の形しか見ないので、gh api の作成はここで見ないと、検査なしで出せる（B-015）。"""
-    path = d.get("transcript_path")
     cwd = str(d.get("cwd") or os.getcwd())
     tree = ci_state.tree_for(repo, cwd)
     branch = ci_state.created_head(cmd)
     sha = ci_state.branch_sha(tree, branch) if tree and branch else ""
-    if not sha or not path or not os.path.isfile(path):
+    if not sha:
         return 0
-    try:
-        st = ci_state.read(path)
-    except OSError:
-        return 0
-    why = unchecked(repo, sha, cwd, st)
+    why = unchecked(repo, sha, cwd, cmd)
     if why:
         print(f"出すブランチ {branch} の先頭（{sha[:7]}）で precheck が通った記録が無い（{why}）。その先頭で precheck.py を動かしてから PR を作る（verify-before-done）",
               file=sys.stderr)
@@ -110,7 +109,7 @@ def main() -> int:
     if no_actions or (last and last["status"] == "通った" and not last.get("stale")) or ci_state.checks_clear(st, int(n), repo, sha):
         # Actions が通っていても、その先頭で precheck を動かしていなければ、検査していない物が入る（PR を作ったあとに足したコミット）。
         # 人がその PR のマージを言っているときは、人の一言が検査の記録より上なので止めない
-        why = "" if said else unchecked(repo, sha, cwd, st, int(n))
+        why = "" if said else unchecked(repo, sha, cwd, cmd)
         if why:
             print(f"PR #{n} の先頭（{sha[:7]}）で precheck が通った記録が無い（{why}）。その先頭で precheck.py を動かしてからマージする（verify-before-done）",
                   file=sys.stderr)

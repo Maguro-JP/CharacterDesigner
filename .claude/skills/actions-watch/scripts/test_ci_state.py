@@ -481,10 +481,10 @@ class Policy(unittest.TestCase):
         self.assertEqual(code, 2, out)
 
 
-def stamp(sha=SHA, ok=True, name="repo"):
+def stamp(sha=SHA, ok=True, name="repo", steps=()):
     """precheck の記録の置き場（一時の場所）。ts は 0（古い）にして、先頭が同じなら古さを見ないことも確かめる。"""
     d = Path(tempfile.mkdtemp())
-    (d / f"{name}.json").write_text(json.dumps({"repo": name, "sha": sha, "ok": ok, "ts": 0, "steps": []}), encoding="utf-8")
+    (d / f"{name}.json").write_text(json.dumps({"repo": name, "sha": sha, "ok": ok, "ts": 0, "steps": list(steps)}), encoding="utf-8")
     return str(d)
 
 
@@ -503,13 +503,13 @@ class Stamp(unittest.TestCase):
         sha = subprocess.run(["git", "-C", str(work), "rev-parse", "topic"], capture_output=True, text=True, check=True).stdout.strip()
         return str(work), sha
 
-    def create(self, cwd, state, lines=(), head="topic"):
-        cmd = f"gh api repos/Owner/Repo/pulls -f title=t -f head={head} -f base=main"
+    def create(self, cwd, state, lines=(), head="topic", note=""):
+        cmd = f"gh api repos/Owner/Repo/pulls -f title=t -f head={head} -f base=main {note}".strip()
         return run_hook("ci_merge_gate.py", {"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": cwd,
                                              "transcript_path": write([user("続けて"), *lines, bash("toolu_c", cmd)])}, PR_GATE_STATE=state)
 
-    def merge(self, cwd, sha, state, said="続けて", lines=()):
-        cmd = f"{MERGE} -f sha={sha}"
+    def merge(self, cwd, sha, state, said="続けて", lines=(), note=""):
+        cmd = f"{MERGE} -f sha={sha} {note}".strip()
         done = user(event("check_suite.completed", sha=sha))
         return run_hook("ci_merge_gate.py", {"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": cwd,
                                              "transcript_path": write([user(said), *lines, done, bash("toolu_m", cmd)])}, PR_GATE_STATE=state)
@@ -531,15 +531,32 @@ class Stamp(unittest.TestCase):
         self.assertIn("precheck", out)
         self.assertEqual(self.merge(cwd, sha, tempfile.mkdtemp())[0], 2)
 
-    def test_human_word_and_reported_failure_are_not_blocked(self):
+    def test_human_word_and_acknowledged_failure_are_not_blocked(self):
         cwd, sha = self.tree()
         self.assertEqual(self.merge(cwd, sha, tempfile.mkdtemp(), said="PR #12 をマージして")[0], 0)  # 人の一言は、検査の記録より上
-        failed = stamp(sha, ok=False)
-        self.assertEqual(self.merge(cwd, sha, failed)[0], 2)
-        told = [assistant("❌ precheck: Repo は 90/91（そのリポジトリの試験。base でも同じ落ち方）")]
-        self.assertEqual(self.merge(cwd, sha, failed, lines=told)[0], 0)  # 落ちた結果を ❌ で書いて出すのは止めない
-        self.assertEqual(self.create(cwd, failed, lines=told)[0], 0)
-        self.assertEqual(self.merge(cwd, sha, tempfile.mkdtemp(), lines=told)[0], 2)  # 動かしていない物は、書いても通さない
+        failed = stamp(sha, ok=False, steps=[{"name": "a", "ok": True}, {"name": "test.sh", "ok": False}])
+        code, out = self.merge(cwd, sha, failed)
+        self.assertEqual(code, 2, out)
+        self.assertIn("# precheck 1/2", out)  # 通す形を、止めた文で知らせる
+        # ツールを呼ぶ前に書いた返答の行は、本物の会話の記録には、印の無い要約で残る。行があっても通さず、落ちた数をコマンドに書かせる
+        told = [assistant("❌ precheck: Repo は 1/2（そのリポジトリの試験。base でも同じ落ち方）")]
+        self.assertEqual(self.merge(cwd, sha, failed, lines=told)[0], 2)
+        self.assertEqual(self.merge(cwd, sha, failed, note="# precheck 1/2")[0], 0)
+        self.assertEqual(self.create(cwd, failed, note="# precheck 1/2")[0], 0)
+        self.assertEqual(self.merge(cwd, sha, failed, note="# precheck 2/2")[0], 2)  # 数が記録と違えば通さない
+        self.assertEqual(self.merge(cwd, sha, tempfile.mkdtemp(), note="# precheck 1/2")[0], 2)  # 動かしていない物は、書いても通さない
+
+    def test_acknowledged_failure_needs_the_line_at_the_end_of_the_reply(self):
+        # 落ちた数を書いて出したら、返答の最後に ❌ の行で結果を書く（Stop フックが見る。途中の文は記録に残らないので、最後の文で見る）
+        cmd = f"{MERGE} -f sha={SHA} # precheck 1/2"
+        head = [user("続けて"), bash("toolu_m", cmd), tool_result("toolu_m", '{"merged":true}')]
+        code, out = run_hook("ci_gate.py", {"transcript_path": write(head + [assistant("✅ マージ: PR #12 をマージしました")])})
+        self.assertEqual(code, 2, out)
+        self.assertIn("❌ precheck", out)
+        done = head + [assistant("❌ precheck: Repo は 1/2（そのリポジトリの試験）\n✅ マージ: PR #12 をマージしました")]
+        self.assertEqual(run_hook("ci_gate.py", {"transcript_path": write(done)})[0], 0)
+        plain = [user("続けて"), bash("toolu_m", f"{MERGE} -f sha={SHA}"), tool_result("toolu_m", '{"merged":true}'), assistant("✅ マージ: PR #12 をマージしました")]
+        self.assertEqual(run_hook("ci_gate.py", {"transcript_path": write(plain)})[0], 0)
 
     def test_unknown_tree_or_head_is_not_judged(self):
         cwd, sha = self.tree()

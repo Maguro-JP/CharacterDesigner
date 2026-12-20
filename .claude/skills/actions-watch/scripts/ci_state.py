@@ -37,6 +37,10 @@ METHOD = re.compile(r"(?:-X|--method)[\s=]+([A-Za-z]+)")
 FIELDS = re.compile(r"(?:^|\s)(?:-f|-F|--field|--raw-field|--input)(?=\s|=|$)")
 
 
+# 落ちた precheck を知って出すときに、コマンドの末尾に書く注記（# precheck 94/95）
+ACK = re.compile(r"#\s*precheck\s+(\d+/\d+)(?!\d)")
+
+
 def gh_api_pr(cmd: str):
     """gh api の PR の作成かマージ。("create_pull_request" か "merge_pull_request", owner, repo, 番号) か None。"""
     for seg in GH_API.finditer(QUOTED.sub("", cmd)):
@@ -173,7 +177,7 @@ def read(path: str) -> dict:
                         api = gh_api_pr(cmd) if name == "Bash" else None
                         if api:
                             # gh api の作成とマージは、MCP の同じ呼び出しと同じ名前で残す（購読の見落としと、判定中のマージを数える所が同じに働く）
-                            acts.append({"id": x.get("id"), "line": i, "tool": f"Bash:{api[0]}", "cmd": cmd[:200], "pr": f"{api[1]}/{api[2]}#{api[3]}"})
+                            acts.append({"id": x.get("id"), "line": i, "tool": f"Bash:{api[0]}", "cmd": cmd[:200], "pr": f"{api[1]}/{api[2]}#{api[3]}", "ack": bool(ACK.search(cmd))})
                         elif any(t in name for t in PUSH_TOOLS) or (name == "Bash" and PUSH.search(cmd)):
                             acts.append({"id": x.get("id"), "line": i, "tool": name, "cmd": cmd[:200], "pr": f"{inp.get('owner', '')}/{inp.get('repo', '')}#{inp.get('pullNumber') or inp.get('pull_number') or ''}"})
             elif '"type":"user"' in line or '"type": "user"' in line:
@@ -491,19 +495,26 @@ def stamp_for(repo: str, sha: str):
     return True, ""
 
 
-def says_precheck_failed(state: dict, repo: str, pr_number=None) -> bool:
-    """最後の人の発言から後の自分の返答に、落ちた precheck を ❌ の行で書いているか（リポジトリの名前か PR の番号つき）。
-    落ちた検査を黙って出すことは止めるが、結果を ❌ で書いて出すことは止めない（基準で止めずに、結果を横に書く決まり）。"""
-    start = human_turn(state)["line"]
-    name = repo.rpartition("/")[2].lower()
-    for t in state.get("texts", []):
-        if t["line"] <= start:
-            continue
-        for row in t["text"].splitlines():
-            s = row.strip()
-            if s.startswith("❌") and "precheck" in s.lower() and (name in s.lower() or (pr_number and re.search(rf"#{int(pr_number)}(?!\d)", s))):
-                return True
-    return False
+def stamp_count(repo: str) -> str:
+    """precheck の記録の「通った数/全部の数」（94/95 の形）。記録が無い・読めない・段が無いときは空。"""
+    root = os.environ.get("PR_GATE_STATE") or os.path.join(os.path.expanduser("~"), ".claude", "state", "pr-gate")
+    try:
+        with open(os.path.join(root, repo.rpartition("/")[2].lower() + ".json"), encoding="utf-8") as fh:
+            st = json.load(fh)
+    except (OSError, ValueError):
+        return ""
+    steps = st.get("steps") if isinstance(st, dict) else None
+    if not isinstance(steps, list) or not steps:
+        return ""
+    return f"{sum(1 for s in steps if isinstance(s, dict) and s.get('ok'))}/{len(steps)}"
+
+
+def acknowledged(cmd: str, count: str) -> bool:
+    """コマンドに、落ちた precheck の数を書いた注記（# precheck 94/95）があるか。数は、記録と同じでなければ通さない。
+    ツールを呼ぶ前に書いた返答の行は、会話の記録に、印の無い要約で残り、フックからは読めない。そこで、落ちた結果を知って出すことは、
+    コマンドの文（記録にそのまま残る）に書かせる。返答の最後の「❌ precheck:」の行は、Stop フック（ci_gate.py）が求める。"""
+    m = ACK.search(cmd)
+    return bool(count) and bool(m) and m.group(1) == count
 
 
 def current_turn(state: dict) -> dict:
