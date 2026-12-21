@@ -384,10 +384,14 @@ class CharaWindowPart:
         if getattr(self, "chara_file", None) and spec.get("name") == self.chara_file["manifest"]["name"]:
             spec = dict(spec, id=self.chara_file["manifest"]["id"])   # 開いている人物を描き直す（別の id を作らない）
         loras = charafile.lora_refs(getattr(painter, "lora", ""))
+        layout = str(self.layout_store.value("sheet_layout", charadesign.SHEET_LAYOUT) or charadesign.SHEET_LAYOUT)
+        if layout not in charadesign.SHEET_LAYOUTS:
+            layout = charadesign.SHEET_LAYOUT
         self.activity.begin("キャラデザを作る", "キャラクターデザイン")
         seed = int(time.time()) % 100000
         self._run_task(lambda _step: charadesign.make_design(painter, spec, seed, say=self.task.status.emit,
-                                                             expressions=expressions, size=size, loras=loras),
+                                                             expressions=expressions, size=size, loras=loras,
+                                                             layout=layout),
                        self._chara_design_done)
         return True
 

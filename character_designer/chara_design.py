@@ -805,7 +805,7 @@ def check_image(path) -> dict:
 
 
 def make_design(painter, spec: dict, seed: int = 0, say=lambda msg: None, home=None, expressions=None,
-                size=None, loras=None, out=None) -> dict:
+                size=None, loras=None, out=None, *, layout: str = SHEET_LAYOUT) -> dict:
     """キャラデザモードの流れを順に通す: 設定 → 目と表情 → 三面図 → 表情差分 → 検品 → シート → .chara。
     spec は name・look・outfit・eyes・eyes_notes・notes と PROFILE_KEYS の欄。expressions は描く表情の id（既定は全部）。
     返すのは id・.chara の置き場・工程ごとの記録・検品の崩れ・design_status と同じ判定の足りない物"""
@@ -873,7 +873,7 @@ def make_design(painter, spec: dict, seed: int = 0, say=lambda msg: None, home=N
         c["loras"] = loras
     b.save("characters", c)
     # 6. シート
-    psd = write_sheet_psd(ident, home=home)
+    psd = write_sheet_psd(ident, home=home, layout=layout)
     step(5, psd.name)
     # 7. .chara
     status = b.design_status(ident)
