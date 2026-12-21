@@ -258,7 +258,7 @@ def thumb(ch: dict, size: int = 256):
     if not arc or arc not in ch["files"]:
         ch["files"].pop("thumb.png", None)
         return
-    im = Image.open(io.BytesIO(ch["files"][arc])).convert("RGB")
+    im = Image.open(io.BytesIO(ch["files"][arc])).convert("RGBA")
     im.thumbnail((size, size))
     buf = io.BytesIO()
     im.save(buf, "PNG")
