@@ -273,10 +273,11 @@ def _split(text: str) -> list[str]:
 
 def prompt_words(ch: dict) -> tuple[str, str]:
     """描く言葉の前に足す、その人物の変えない言葉（見た目・目・服・描く言葉）と、禁止ワード。同じ言葉は 1 回だけ"""
+    from character_designer.eye_design import eye_prompt
     m = ch["manifest"]
     p = m.get("profile", {})
     seen, words = set(), []
-    for t in _split(p.get("look", "")) + _split(m.get("eyes", {}).get("tags", "")) + _split(p.get("outfit", "")) + \
+    for t in _split(p.get("look", "")) + _split(eye_prompt(m.get("eyes", {}))) + _split(p.get("outfit", "")) + \
             _split(m.get("words", {}).get("prompt", "")):
         if t.lower() not in seen:
             seen.add(t.lower())

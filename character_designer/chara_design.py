@@ -136,9 +136,11 @@ def turnaround_plan(ident: str, home=None, views=TURN_VIEWS) -> list[dict]:
     b = bible(home)
     c = b.load("characters", ident)
     out = []
+    from character_designer.eye_design import eye_prompt
+    chosen = eye_prompt(c.get("eyes"), include_freeform=False)
     for v in views:
         words = b.VIEWS[VIEW_WORDS[v]][0]
-        prompt = ", ".join(x for x in (c["look"], c.get("outfit", ""), TURN_POSE, words) if x)
+        prompt = ", ".join(x for x in (c["look"], c.get("outfit", ""), chosen if v != "back" else "", TURN_POSE, words) if x)
         out.append(dict(view=v, name=VIEW_JA[v], prompt=prompt, negative=c.get("negative", "")))
     return out
 
@@ -412,10 +414,13 @@ def sheet_blocks(ident: str, home=None) -> dict:
     expr = [(names.get(k[5:], k[5:]), opened(v)) for k, v in imgs.items() if k.startswith("expr-")]
     if expr:
         out["expressions"] = ("表情差分", _strip(expr, 420))
+    eyes = [("選んだ目の設計見本", opened(imgs["eye-design"]))] if "eye-design" in imgs else []
     if "detail-eyes" in imgs:
-        out["eyes"] = ("目の拡大", _strip([("目の拡大", opened(imgs["detail-eyes"]))], 320))
+        eyes.append(("目の拡大", opened(imgs["detail-eyes"])))
     elif "view-front" in imgs:
-        out["eyes"] = ("目の拡大", _strip([("目の拡大（正面から切り出し）", eye_crop(opened(imgs["view-front"])))], 320))
+        eyes.append(("目の拡大（正面から切り出し）", eye_crop(opened(imgs["view-front"]))))
+    if eyes:
+        out["eyes"] = ("目の設計と拡大" if "eye-design" in imgs else "目の拡大", _strip(eyes, 320))
     colors = c.get("colors") or named_colors(c.get("palette", []))
     if colors:
         sw = [(x["value"], f"{x['name']}  {x['value']}" + (f"  {x['part']}" if x.get("part") else "")) for x in colors]
@@ -520,7 +525,8 @@ CLOSE_STRENGTH = 0.35   # 拡大の描き直しの強さ。元の絵の形と色
 
 
 def _base_words(c: dict) -> str:
-    return ", ".join(x for x in (c.get("look", ""), (c.get("eyes") or {}).get("tags", "")) if x)
+    from character_designer.eye_design import eye_prompt
+    return ", ".join(x for x in (c.get("look", ""), eye_prompt(c.get("eyes"))) if x)
 
 
 def draw_poses(painter, ident: str, seed: int = 0, size=None, say=lambda m: None, home=None) -> dict:
@@ -654,7 +660,8 @@ def draw_eyes(painter, ident: str, seed: int = 0, say=lambda m: None, home=None)
     _need(painter, "目の拡大")
     c = bible(home).load("characters", ident)
     say("目の拡大を描いています")
-    words = ", ".join(x for x in ((c.get("eyes") or {}).get("tags", ""), "close-up of eyes, detailed eyes, eyelashes") if x)
+    from character_designer.eye_design import eye_prompt
+    words = ", ".join(x for x in (eye_prompt(c.get("eyes")), "close-up of eyes, detailed eyes, eyelashes") if x)
     return _closeup(painter, ident, "detail-eyes", (0.36, 0.08, 0.64, 0.18), words, seed, home)
 
 
@@ -840,11 +847,29 @@ def make_design(painter, spec: dict, seed: int = 0, say=lambda msg: None, home=N
                 continue
             if v not in (None, "", [], {}) and c.get(k) in (None, "", [], {}):
                 c[k] = v
+    # Retain structured eye choices this version may not recognize.
+    if isinstance((old or {}).get("eyes"), dict):
+        c["eyes"] = dict(old["eyes"])
     b.save("characters", c)
     step(0, ident)
     # 2. 目と表情を決める（表情は既定の 8 種に、spec の固有の表情を重ねる）
-    if spec.get("eyes"):
-        b.set_eyes(ident, spec["eyes"], spec.get("eyes_notes", ""))
+    from character_designer import eye_design
+    chosen = eye_design.design(spec.get("eye_design"))
+    old_eyes = (old or {}).get("eyes") or {}
+    if chosen:
+        import tempfile
+        with tempfile.TemporaryDirectory() as scratch:
+            png = Path(scratch) / "eye-design.png"
+            png.write_bytes(eye_design.png(chosen))
+            b.add_image(ident, eye_design.ROLE, str(png))
+        c = b.load("characters", ident)
+        c["eyes"] = {**old_eyes, "tags": spec.get("eyes", old_eyes.get("tags", "")),
+                     "notes": spec.get("eyes_notes", old_eyes.get("notes", "")), "design": chosen}
+        b.save("characters", c)
+    elif spec.get("eyes"):
+        c = b.load("characters", ident)
+        c["eyes"] = {**old_eyes, "tags": spec["eyes"], "notes": spec.get("eyes_notes", old_eyes.get("notes", ""))}
+        b.save("characters", c)
     for e in spec.get("own_expressions", []):
         b.add_expression(ident, e["id"], e["name"], e["tags"])
     step(1, f"表情 {len(b.expressions_of(ident))} 種")

@@ -46,6 +46,8 @@ class CharaWindowPart:
             "設定を書く・目と表情を決める・三面図・表情差分・検品・キャラクターシート・キャラクターファイルへの保存を順に通します")
         add(m, "3D キャラを作る…", lambda: self.chara3d_from_canvas(),
             "今の絵（三面図か 1 枚絵）から、骨付きの 3D キャラクター（VRM と glTF）を作り、正面・横・後ろ・動かした姿を撮ります")
+        add(m, "目を選んでキャラクターを作る…", self.chara_eye_new,
+            "形・虹彩色・模様・瞳孔・反射を選んで左右を確認し、設定と見本を .chara に保存します。生成モデルは不要です", False)
         add(m, "キャラクターを新しく作る…", lambda: self.charafile_new(), "設定を書いて、絵の無い人物を作ります。絵はあとから追加資料で足します", False)
         add(m, "キャラクターを開く…", lambda: self.charafile_open(), "キャラクターファイル（.chara）を開いて、その人物で作業します", False)
         try:
@@ -215,10 +217,18 @@ class CharaWindowPart:
             self.library_panel.refresh_characters()
         self._end("キャラクターの一括生成を終えました")
 
-    def _chara_spec_dialog(self, spec: dict | None = None) -> dict | None:
+    def _chara_spec_dialog(self, spec: dict | None = None, *, choose_eyes=False) -> dict | None:
         """設定を書く窓。名前と見た目は要る。ほかは空でよい（足りない物はあとで design_status と同じ判定で出す）"""
-        from PySide6.QtWidgets import QDialog, QDialogButtonBox, QFormLayout, QLineEdit, QPlainTextEdit
+        from PySide6.QtWidgets import QDialog, QDialogButtonBox, QFormLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton
+        from character_designer import eye_design
+        from character_designer.eye_dialog import EyeDialog
         spec = dict(spec or {})
+        selected = eye_design.design(spec.get("eye_design"))
+        if choose_eyes:
+            chooser = EyeDialog(self, selected)
+            if chooser.exec() != QDialog.DialogCode.Accepted:
+                return None
+            selected = chooser.selection()
         d = QDialog(self)
         d.setWindowTitle("キャラクターの設定")
         form = QFormLayout(d)
@@ -241,7 +251,14 @@ class CharaWindowPart:
         form.addRow(bb)
         if d.exec() != QDialog.Accepted:
             return None
-        return {k: (b.toPlainText() if k == "backstory" else b.text()).strip() for k, b in boxes.items()}
+        out = {k: (b.toPlainText() if k == "backstory" else b.text()).strip() for k, b in boxes.items()}
+        if selected:
+            out["eye_design"] = selected
+        return out
+
+    def chara_eye_new(self) -> str:
+        spec = self._chara_spec_dialog(choose_eyes=True)
+        return self.charafile_new(spec) if spec else ""
 
     def _use_character(self, ch: dict, path: str = ""):
         """開いた人物を描く言葉と部品に入れる（studio.character）。設定資料集にも書き戻し、キャラデザの欄の「使う人物」にする"""
@@ -271,7 +288,13 @@ class CharaWindowPart:
                            **{k: spec[k] for k in charadesign.PROFILE_KEYS if spec.get(k)})
         ch["manifest"]["eyes"]["tags"] = spec.get("eyes", "")
         ch["manifest"]["words"]["negative"] = spec.get("negative", "")
-        path = charafile.save(ch, charafile.library_dir() / f"{ident}{charafile.SUFFIX}")
+        from character_designer import eye_design
+        try:
+            eye_design.attach(ch, spec.get("eye_design"))
+            path = charafile.save(ch, charafile.library_dir() / f"{ident}{charafile.SUFFIX}")
+        except (OSError, charafile.BadFile) as e:
+            self.notify("キャラクターを作れませんでした", "error", str(e))
+            return ""
         self._use_character(ch, str(path))
         self.notify("キャラクターを作りました", "ok", f"{spec['name']}。「キャラクターデザイン」の「キャラデザを作る…」で三面図と表情差分を描けます")
         return str(path)
@@ -374,6 +397,7 @@ class CharaWindowPart:
             if ch:
                 m = ch["manifest"]
                 init = {"name": m["name"], **m.get("profile", {}), "eyes": m.get("eyes", {}).get("tags", ""),
+                        "eye_design": m.get("eyes", {}).get("design"),
                         "negative": m.get("words", {}).get("negative", "") or m.get("profile", {}).get("negative", "")}
             spec = self._chara_spec_dialog(init)
             if not spec:
