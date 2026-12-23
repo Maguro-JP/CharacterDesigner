@@ -32,13 +32,10 @@ def _hits(words, text: str) -> list[str]:
 
 
 def fixed(text: str) -> str | None:
-    """固定の制限に当たれば理由。設定では外せない。アプリと同じ判定（atelier/words/child_safety.py）だけを使う。
-    判定を 2 か所に持つと、片方が読めないときに古い広い判定（服の語まで数える）で止めていたので、写しは持たない。
+    """固定の制限に当たれば理由。設定では外せない。判定は child_safety.py の 1 か所だけに持つ。
+    前は AtelIer の中の判定を読んでいて、AtelIer がそれを持たなくなると、描く前に必ず落ちた。
     前は打ち消し（no nsfw、下着なし）や服の語（水着、制服）まで数え、子どものキャラクターデザインを止めていた"""
-    import sys
-    from pathlib import Path
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-    from atelier.words import child_safety
+    import child_safety
     return child_safety.reason(text)
 
 

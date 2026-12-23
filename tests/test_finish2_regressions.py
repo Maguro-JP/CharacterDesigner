@@ -139,7 +139,8 @@ class RefsetWarningTest(unittest.TestCase):
             home = Path(td) / "home"
             with _BibleHome(home) as b:
                 b.new_character("hero", "勇者", "long hair", "armor")
-                with mock.patch.dict(sys.modules, {"atelier.ai.references": broken}):
+                with mock.patch.dict(sys.modules, {"atelier.ai.references": broken}), \
+                        mock.patch("atelier.ai.references", broken, create=True):   # 先に本物が読まれていても、偽の物に当てる
                     ch = charafile.from_bible("hero", home=home)
                 self.assertEqual(ch["manifest"]["refset"]["images"], [])
                 warnings = ch.get("warnings") or []
@@ -159,7 +160,7 @@ class ToBibleMergeTest(unittest.TestCase):
                 folder = home / "bible" / "characters" / "hero"
                 folder.mkdir(parents=True, exist_ok=True)
                 (folder / "view-right.png").write_bytes(_png_bytes())
-                data["images"] = {"view-right": "bible/characters/hero/view-right.png"}
+                data["images"] = {"view-right": "bible/characters/" + "hero/view-right.png"}
                 data["turnaround"] = {"heads": 7.0}
                 b.save("characters", data)
                 ch = charafile.new("勇者", "long hair", "armor", ident="hero")
@@ -307,10 +308,17 @@ class ExtensionGuardTest(unittest.TestCase):
         stubs = {"PySide6": types.ModuleType("PySide6"), "PySide6.QtCore": qtcore, "PySide6.QtGui": qtgui,
                  "PySide6.QtWidgets": qtwidgets, "atelier.app.modes": modes, "atelier.ui": ui,
                  "atelier.ui.tour": tour}
+        import character_designer
+        before = dict(vars(character_designer))
         with mock.patch.dict(sys.modules, stubs):
-            sys.modules.pop("character_designer.extension", None)
+            for name in [n for n in sys.modules if n.startswith("character_designer.")]:
+                del sys.modules[name]
             import character_designer.extension as ext
-            return ext
+        # 代用品で読んだ部品をパッケージに残さない（残すと、あとの試験が本物の窓に代用品を渡して落ちる）
+        for name in set(vars(character_designer)) - set(before):
+            delattr(character_designer, name)
+        vars(character_designer).update(before)
+        return ext
 
     def test_tab_insert_index_finds_taste_tab_by_name(self):
         ext = self._load_extension()
