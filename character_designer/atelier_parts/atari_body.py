@@ -482,6 +482,10 @@ FORE_SPAN = 0.2           # 腕のたどりの縦の長さがこの頭の倍よ�
 #                           見分け、手首を手の先の 0.25 頭上に置く決まりに頼っていた（手首を測り直すと、この見分けが外れた）
 FORE_EDGE = 3.0           # 前腕の帯を切る輪郭: 明るさの勾配が、肌の中の勾配の中ほどの値のこの倍より強い画素（私の推測）
 FORE_RATIO = 0.85         # 前腕（肘から手首）の長さは上腕（肩の関節から肘）のこの倍（人の前腕は上腕の 0.8〜0.9 倍ほど。私の推測）
+STRAIGHT_BEND = 25.0       # 肘の曲がりがこの度より小さい腕を真っすぐとみる（私の推測）
+ELBOW_OFF = 0.12           # 真っすぐな腕の肘の割合のずれの上限（肩から手首の長さの倍。私の推測）
+THIGH_FLARE = 0.25         # 腿の外側の縁が、1 行上がるごとに外へ広がる幅の上限（画素。私の推測）
+HAND_LOW = 0.7             # 立った人の下ろした手首は、腰から膝のこの割合より下へは来ない（指の先で腿の真ん中ほど。私の推測）
 FORE_LEN = (0.5, 1.2)     # 肘から帯の先までが、この頭の倍の間の帯だけを前腕とみる（短いのは肘の切れ端、長いのは胴や脚へ広がった物。私の推測）
 BRIEF_SIDE = 0.5          # 布の帯の幅がこの頭の倍より細ければ、横から見た人（しゃがみの帯は 0.32、正面の片膝立ちは 0.63。私の推測）
 FOLDED_BRIEF = (1.0, 2.5)  # 脚を折った人の股を探す高さ（肩の関節から頭の倍。手本のしゃがみと片膝立ちの股は 1.7〜2.0。私の推測）
@@ -684,6 +688,34 @@ def _split_skin(m, sk, tall, least):
     return out, (slice(int(rows.min()), int(rows.max()) + 1), slice(int(cols.min()), int(cols.max()) + 1))
 
 
+def _legs_without_hands(leg_rows, cx):
+    """脚の区間（行 → 区間）から、横に触れた手の分を外す。手が腿に触れた行では、手と脚が 1 つの区間になる。膝から上へたどり、外側の縁が
+    THIGH_FLARE より急に外へ広がったら、その傾きまでの所を脚とする（腿の広がりは手の出っ張りより緩い）。
+    前は手まで脚に入れ、下ろした腕を手の先から脚へ乗り移ったと読んで、前腕の途中で切った"""
+    out = {}
+    sides = {-1: None, 1: None}
+    for y in sorted(leg_rows, reverse=True):
+        for a, b in leg_rows[y]:
+            sign = -1 if (a + b) / 2 < cx else 1
+            edge = float(b if sign > 0 else a)
+            last = sides[sign]
+            if last is not None and last[0] - y <= 40:
+                most = last[1] + sign * THIGH_FLARE * max(1, last[0] - y)
+                edge = min(edge, most) if sign > 0 else max(edge, most)
+            sides[sign] = (y, edge)
+            out.setdefault(y, []).append((a, edge) if sign > 0 else (edge, b))
+    return out
+
+
+def _sits_on(face, chest):
+    """髪の載った肌の塊（face）が、一番大きな肌の塊（chest）のすぐ上の真ん中に載っているか。載っていれば chest は首と胸の肌で、顔ではない。
+    前髪で顔の肌が狭い人が肩を出した服を着ると、胸の肌が顔の 4 倍ほど広く、首と胸を顔と読んで頭の丸が胸まで下がった"""
+    height, width = face[0].stop - face[0].start, face[1].stop - face[1].start
+    middle, whole = (face[1].start + face[1].stop) / 2, chest[1].stop - chest[1].start
+    return (abs(face[0].stop - chest[0].start) <= 0.25 * height and width >= 0.3 * whole
+            and chest[1].start + 0.25 * whole <= middle <= chest[1].stop - 0.25 * whole)
+
+
 def _skin_head(base, m, top, bottom, skin=None):
     """顔の肌の塊から頭の枠を測る。主役の上の 35% にある肌の塊のうち、顔の形（幅 ÷ 高さが FACE_ASPECT の内）で一番大きな物を顔とみる。
     figure_guess.face は一番上の大きな肌の塊を顔にするので、頭の上に上げた腕の肌を顔と読んだ（腕を上げた手本で頭の丸が腕の上に出た）。
@@ -717,7 +749,7 @@ def _skin_head(base, m, top, bottom, skin=None):
     # 前は一番大きな塊を取り、裸の肩の肌（顔より広い）を顔と読んで、頭の丸を肩の上に引いた（手本の太った人とエルフの男）
     # ただし載っている塊が一番大きな塊の CROWN_LEAST 倍より小さいときは、一番大きな塊のまま（肌の色の帽子と顔が 1 つの塊になった横向きの絵で、
     # 髪の下の耳や首の欠片を顔と読んだ）
-    if crowned is not None and crowned[0] >= CROWN_LEAST * best[0]:
+    if crowned is not None and (crowned[0] >= CROWN_LEAST * best[0] or _sits_on(crowned[1], best[1])):
         best = crowned
     if best is None:
         return None
@@ -1105,6 +1137,31 @@ def _color_at(base, x, y, H):
     return np.median(a, 0) if len(a) else None
 
 
+def _straight_elbow(shoulder, elbow, wrist, H, inside):
+    """真っすぐな腕の肘。上腕と前腕が同じ向きに並ぶ腕は、斜めから見ても同じ割合で縮んで見えるので、肘は肩と手首の間の決まった割合
+    （上腕 1、前腕 FORE_RATIO）にある。測った肘がその割合から ELBOW_OFF より外れていれば、その所へ直す。曲がった腕（STRAIGHT_BEND 度以上）は
+    測ったままにする。ただし、伸ばした長さが頭 1.2 個より長い腕で、肘が手首を通り越して前腕が折り返す形は、たどりの始まりを肘と読んだ物なので、
+    真っすぐな腕とみる。inside(x, y) は主役の形の上か。前は腕の道が直線から一番離れた点を肘としたので、真っすぐに下ろした腕では
+    縁の 1、2 画素の揺れで肘が肩や手の上に出た"""
+    import math
+    whole = math.dist(shoulder, wrist)
+    if whole < 1.0:
+        return elbow
+    a = (elbow[0] - shoulder[0], elbow[1] - shoulder[1])
+    b = (wrist[0] - elbow[0], wrist[1] - elbow[1])
+    u, f = math.hypot(*a), math.hypot(*b)
+    bend = 0.0 if min(u, f) < 0.12 * H else math.degrees(math.acos(max(-1.0, min(1.0, (a[0] * b[0] + a[1] * b[1]) / (u * f)))))
+    past = whole >= 1.2 * H and u > whole and f < 0.45 * u
+    if bend >= STRAIGHT_BEND and not past:
+        return elbow
+    at = 1 / (1 + FORE_RATIO)
+    if not past and abs(u / (u + f) - at) <= ELBOW_OFF:
+        return elbow
+    # 腕の道は少し反るので、直線の上の点が紙なら（曲がった腕の見落とし）直さない
+    x, y = shoulder[0] + (wrist[0] - shoulder[0]) * at, shoulder[1] + (wrist[1] - shoulder[1]) * at
+    return (x, y) if inside(x, y) else elbow
+
+
 def _skin_arm(base, m, shoulder, sign, cx, chin, H, bottom, skin=None, hip_y=None):
     """胴に付いて紙とのすき間の無い腕（figure_guess.trace_arms の読めない腕）を、肌の色の塊でたどる。返すのは (肘, 手首) か None。
     袖の無い腕・袖から出た前腕と手は肌の色で、服を着た胴と色で分かれる。肩の側の、肩の下から始まる縦に長い肌の塊を腕とみて、
@@ -1206,7 +1263,7 @@ def _skin_arm(base, m, shoulder, sign, cx, chin, H, bottom, skin=None, hip_y=Non
     return (float(p[0]), float(p[1])), wrist
 
 
-def _thin_arm(base, m, shoulder, sign, cx, H, low, hair, other=None, region=None):
+def _thin_arm(base, m, shoulder, sign, cx, H, low, hair, other=None, region=None, on_leg=None):
     """主役の形の細い所（太さが ARM_THICK 頭より細い）を、肩からその先まで形の中の道でたどった腕。返すのは (肘, 手首) か None。
     figure_guess.trace_arms は肩から下へ行ごとにたどるので、上げた腕（頭の横や上へ伸びる腕）と、肘を曲げて前腕を上へ上げた腕
     （構えた拳、髪に触れる手）をたどれず、印が付かなかった（伸び・構え・歩きの手本）。
@@ -1217,7 +1274,9 @@ def _thin_arm(base, m, shoulder, sign, cx, H, low, hair, other=None, region=None
     手の先とみる（一番遠い画素では、もう片方の腕を下りた肩の近くを手とした）。手首は手の先から道を 0.3 頭戻った点、肘は肩と手首を結ぶ直線から道が一番離れた点（曲げた肘）。
     low より下の行（膝）は見ない。
     region（肌）を渡すと、その中だけでたどる（袖の無い腕は肌の色で胴の服と分かれる。太い腿は細い所に入らないので、手が同じ肌の色の
-    腿に触れても腿へ入らない。行ごとに下へたどると、腰に当てて内へ曲げた前腕をたどれなかった）"""
+    腿に触れても腿へ入らない。行ごとに下へたどると、腰に当てて内へ曲げた前腕をたどれなかった）。
+    on_leg(x, y)（脚の形の上か）を渡すと、手の先から脚へ乗り移った所で切る（下ろした手が、短パンから出た細い腿に触れる立ち姿で、
+    腿を通って膝まで腕とたどり、肘を手に、手首を膝に置いた）"""
     import math
     from collections import deque
     import numpy as np
@@ -1302,6 +1361,8 @@ def _thin_arm(base, m, shoulder, sign, cx, H, low, hair, other=None, region=None
     if clasp is not None:
         n_ = int(max(abs(clasp[0] - tip[0]), abs(clasp[1] - tip[1])))
         path += [(tip[1] + (clasp[1] - tip[1]) * t_ / n_, tip[0] + (clasp[0] - tip[0]) * t_ / n_) for t_ in range(1, n_ + 1)]
+    if on_leg is not None and clasp is None and on_leg(*path[-1]):
+        path = path[:next(i for i, p in enumerate(path) if on_leg(*p))] or path[:1]
     arc = [0.0]
     for a_, b_ in zip(path, path[1:]):
         arc.append(arc[-1] + math.hypot(b_[0] - a_[0], b_[1] - a_[1]))
@@ -1843,7 +1904,7 @@ def mask_frame(base, frame):
     # 区間を裾や持ち物とみて捨てたので、足を開いた構えに膝と足首の印が無く、曲げた脚（歩く人）の膝を曲がりの無い高さに置いた
     near = {sd: hips[sd][0] for sd in ("右", "左")}
     import math
-    traces = {}
+    traces, bare_legs = {}, set()
     leg_rows = {}   # たどった脚の区間（行 → 区間）。脚とみなかったたどりも含む（腕が脚へ乗り移ったかを見る）
     end = int(min(h - 1, (foot if foot is not None else bottom) - 1.0 * H))
     # 脚のたどり始めは、腰の下で、その側の脚の区間が見つかり、腰の行の体の色に近く（椅子の脚を脚としない）、
@@ -1851,6 +1912,7 @@ def mask_frame(base, frame):
     # 穴の縁ですぐ切れた。構えの手本）最初の行
     for idx, sd in ((0, "右"), (1, "左")):
         for yy in range(int(hip_y + 0.3 * H), end, max(1, int(0.1 * H))):
+            by_skin = False
             got_ = legs_at(yy, hx, near)
             if len(got_) != 2:
                 continue
@@ -1859,7 +1921,10 @@ def mask_frame(base, frame):
                 continue
             q = (r[1] - r[0]) // 4
             if body_c is not None and float(np.abs(np.median(px[yy, r[0] + q:r[1] - q + 1], 0) - body_c).max()) > LEG_COLOR:
-                continue
+                # 肌なら服の色と違っても脚（下の leg_like と同じ）。腰まで届く上着の色と比べて素足を捨て、脚をたどれなかった
+                by_skin = skin[yy, r[0] + q:r[1] - q + 1].mean() >= 0.5
+                if not by_skin:
+                    continue
             tr = _trace_leg(m, yy, r, H, px)
             for y_, a in tr:
                 leg_rows.setdefault(y_, []).append(a)
@@ -1867,7 +1932,12 @@ def mask_frame(base, frame):
             if sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(cs, cs[1:])) >= 2.0 * H:
                 # 長さは脚の道のりで測る（行の数では、膝を上げて脛が斜めに戻る脚が短く出て、たどった脚を捨てた。歩く手本の左脚）
                 traces[sd] = tr
+                if by_skin:
+                    bare_legs.add(sd)
                 break
+    if len(traces) == 1 and bare_legs:
+        # 素足は 2 本とも肌の色なので、片方だけたどれたのは、2 本が重なった 1 つの形（交差した脚）か手を片方の脚と読んだ物
+        traces, leg_rows = {}, {}
     cut = None
     traced = set()
     if len(traces) == 2:
@@ -1957,11 +2027,13 @@ def mask_frame(base, frame):
         bare = all(skin[int(max(0, shoulders[s_][1] - r_)):int(shoulders[s_][1] + r_ + 1),
                         int(max(0, shoulders[s_][0] - r_)):int(shoulders[s_][0] + r_ + 1)].mean() >= 0.5 for s_ in ("右", "左"))
 
+        leg_only = _legs_without_hands(leg_rows, cx)
+
         def on_leg(x_, y_):
             # 脚の形: 腰の頭 0.3 倍より下で、たどった脚の区間（脚とみなかったたどりも含む）の中
             if y_ < hip_y + 0.3 * H:
                 return False
-            return any(r_[0] <= x_ < r_[1] for r_ in leg_rows.get(int(y_), ()))
+            return any(r_[0] <= x_ < r_[1] for r_ in leg_only.get(int(y_), ()))
         arms = figure_guess.trace_arms(base.convert("RGB"), m, sx, half, sh_mid_y, hip_y, H, bottom=knee_y, on_leg=on_leg, chains=chains,
                                        hair=hair_c if bare else None)
     except Exception as e:   # noqa: BLE001  たどれなければ腕の印を引かない（あることにしない）。訳は測った出どころに残す
@@ -1974,6 +2046,11 @@ def mask_frame(base, frame):
         if _fg.skin(_Image.new("RGB", (1, 1), tuple(int(v) for v in hair)))[0, 0] or skin[int(min(h - 1, t + 0.1 * H)), int(min(w - 1, max(0, nose_x)))]:
             hair = None
     for side, s in (("right", "右"), ("left", "左")):
+        if side in arms and s in traced and knees[s] is not None and arms[side][1][1] > hip_y + HAND_LOW * (knees[s][1] - hip_y) \
+                and abs(arms[side][1][0] - knees[s][0]) < 0.5 * H and not seated:
+            # 手首が膝の近く: 手の触れた腿へ乗り移り、脚の縁を腕とたどった。肌の細い所でたどり直す
+            del arms[side]
+            src["腕の脚"] = "leg"
         if side in arms and hair is not None and all(
                 (c := _color_at(base, p[0], p[1], H)) is not None and float(abs(c - hair).max()) < HAIR_NEAR for p in arms[side]):
             # 肘も手首も髪の色の上: 肩の下に垂れた髪の束を腕とたどった（腕を上げた伸びの手本で、上げた腕の下の髪に印が出た）
@@ -2028,7 +2105,7 @@ def mask_frame(base, frame):
                 spans[s] = float(ch_[-1][1] - ch_[0][1])   # たどれた腕の縦の長さ
         else:
             got_ = _thin_arm(base, m, shoulders[s], -1 if s == "右" else 1, cx, H, knee_y if foot is not None else bottom, hair,
-                             shoulders["左" if s == "右" else "右"], region=skin)
+                             shoulders["左" if s == "右" else "右"], region=skin, on_leg=on_leg)
             if got_ is None:
                 got_ = _skin_arm(base, m, shoulders[s], -1 if s == "右" else 1, cx, chin, H, knee_y if foot is not None else bottom, skin, hip_y)
             if got_ is not None:
@@ -2071,6 +2148,15 @@ def mask_frame(base, frame):
         if got_ is not None:
             wrists[s] = got_[0]
             src["前腕"] = "band"
+    for s in ("右", "左"):
+        if elbows[s] is not None and wrists[s] is not None and all(abs(p_[1] - shoulders[s][1]) < 0.5 * H for p_ in (elbows[s], wrists[s])) \
+                and abs(wrists[s][0] - cx) < abs(shoulders[s][0] - cx):
+            # 肘も手首も肩の高さで、手首が両肩の間: 腕ではなく、襟から見える首の肌をたどった。印を置かない（あることにしない）
+            elbows[s] = wrists[s] = None
+            src["腕の首"] = "neck"
+        if elbows[s] is not None and wrists[s] is not None:
+            elbows[s] = _straight_elbow(shoulders[s], elbows[s], wrists[s], H,
+                                        lambda x_, y_: 0 <= int(y_) < h and 0 <= int(x_) < w and bool(m[int(y_), int(x_)]))
     src["points"] = "mask"
     return {"kind": "figure", "size": (w, h), "head_box": (float(x0), float(t), float(x1), float(chin)), "head_h": H,
             "head_w": float(x1 - x0), "eye_y": float(eye_y), "nose_x": float(nose_x), "shoulders": shoulders, "hips": hip_marks,
