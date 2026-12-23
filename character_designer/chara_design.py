@@ -772,8 +772,12 @@ def run_extra(key: str, painter, ident: str, seed: int = 0, say=lambda m: None, 
 def sync_chara(ident: str, path=None, home=None) -> Path:
     """設定資料の今の中身で .chara を書き直す（追加資料を足したあとに呼ぶ）。path が無ければライブラリーの <id>.chara"""
     from character_designer import chara_file as charafile
-    ch = charafile.from_bible(ident, home)
-    return charafile.save(ch, path or charafile.library_dir(home) / f"{ident}{charafile.SUFFIX}")
+    path = Path(path) if path else charafile.library_path(ident, home)
+    try:
+        before = charafile.load(path)
+    except charafile.BadFile:
+        before = None   # まだ無いか、読めない。置き場の絵だけで作る
+    return charafile.save(charafile.from_bible(ident, home, spare=before), path)
 
 
 

@@ -5,6 +5,8 @@
 """
 from __future__ import annotations
 
+from pathlib import Path
+
 
 def chara_jobs(paths) -> list[dict]:
     """キャラクターの一覧（.chara の組）を、まとめて描く物の並びにする。読めないファイルは理由を付けて返す"""
@@ -48,8 +50,10 @@ def run_charas(jobs: list[dict], painter, seed: int = 0, what=("turnaround", "ex
             if ident:
                 try:
                     charadesign.sync_chara(ident, j["path"], home)
-                except Exception:   # noqa: BLE001  戻すのに失敗しても、止める動き自体は続ける
-                    pass
+                except Exception as e:   # noqa: BLE001  戻すのに失敗しても止める。ただし、戻せなかったことは知らせる
+                    from atelier.ai.engine import explain
+                    out["failed"].append((k, j["name"], f"止めるまでに描いた分を {Path(j['path']).name} に保存できませんでした: {explain(e)}"
+                                                        "（設定資料と .chara が食い違っています）"))
             out["stopped"] = True
             break
         except Exception as e:   # noqa: BLE001  1 人の失敗で残りを止めない
