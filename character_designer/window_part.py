@@ -96,8 +96,17 @@ class CharaWindowPart:
         add(m, "学習セット…", self.open_refsets, "模型ごと・キャラクターごとに参考画像の組を残します。描くときは参考画像（IP-Adapter）で見た目を寄せます", False)
 
     def _chara_pick(self, ident: str):
-        self.chara_id = ident
-        self.statusBar().showMessage(f"使う人物: {ident}", 5000)
+        """使う人物を替える。描く言葉・参考画像・保存先も、その人物の物に替える。
+        id だけを替えると、前に開いた人物の .chara が保存先に残り、保存で前の人物を上書きしていた"""
+        from character_designer import chara_file as charafile
+        try:
+            ch = charafile.from_bible(ident)
+            self._use_character(ch, str(charafile.library_path(ident)), saved=ident)
+        except (OSError, ValueError) as e:
+            self.notify("人物を替えられませんでした", "error", str(e))
+            return
+        for w in ch.get("warnings", []):
+            self.notify("人物を替えましたが、一部を読めませんでした", "info", w)
 
     def _chara_need(self) -> str:
         """使う人物の id。まだ無ければ、新しく作るか開くかを聞く（やめたら空）"""
@@ -243,12 +252,15 @@ class CharaWindowPart:
             return None
         return {k: (b.toPlainText() if k == "backstory" else b.text()).strip() for k, b in boxes.items()}
 
-    def _use_character(self, ch: dict, path: str = ""):
-        """開いた人物を描く言葉と部品に入れる（studio.character）。設定資料集にも書き戻し、キャラデザの欄の「使う人物」にする"""
+    def _use_character(self, ch: dict, path: str = "", saved: str = ""):
+        """開いた人物を描く言葉と部品に入れる（studio.character）。設定資料集にも書き戻し、キャラデザの欄の「使う人物」にする。
+        saved は、設定資料集から読んだ人物の id（書き戻さない）。落ちうる読み書きを先に済ませ、窓の状態は最後にまとめて替える"""
         from character_designer import chara_file as charafile
-        self.chara_id = charafile.to_bible(ch)
+        drawing = charafile.for_studio(ch)
+        ident = saved or charafile.to_bible(ch)
+        self.chara_id, self._chara_closed = ident, ""
         self.chara_file, self.chara_file_path = ch, path or ch.get("path", "")
-        self.studio.character = charafile.for_studio(ch)
+        self.studio.character = drawing
         _chosen, gone = charafile.lora_choice(ch)
         if gone:
             self.notify("手元に無い LoRA があります", "info", "「模型の管理」の「LoRA…」で足すと使います: " + "、".join(gone))
@@ -286,10 +298,10 @@ class CharaWindowPart:
                 return False
         try:
             ch = charafile.load(path)
-        except charafile.BadFile as e:
+            self._use_character(ch, path)
+        except (OSError, ValueError) as e:
             self.notify("キャラクターを開けませんでした", "error", str(e))
             return False
-        self._use_character(ch, path)
         self.notify("キャラクターを開きました", "ok", charafile.summary(ch) + "。描くとこの人物の設定で描きます")
         return True
 
@@ -301,10 +313,12 @@ class CharaWindowPart:
             self.notify("保存できませんでした", "info", "先に「キャラクターを新しく作る…」か「キャラクターを開く…」で人物を選んでください")
             return None
         old = getattr(self, "chara_file", None)
+        if old and old["manifest"].get("id") != ident:
+            old = None   # 別の人物のファイル。LoRA と作った日を引き継がない
         loras = old["manifest"].get("loras") if old else None
         if not loras:
             loras = charafile.lora_refs(getattr(self.studio.painter, "lora", ""))
-        ch = charafile.from_bible(ident, loras=loras)
+        ch = charafile.from_bible(ident, loras=loras, spare=old)
         if old:
             ch["manifest"]["created"] = old["manifest"].get("created", ch["manifest"]["created"])
         return ch
@@ -318,14 +332,17 @@ class CharaWindowPart:
             return ""
         if ch is None:
             return ""
-        path = path if isinstance(path, str) and path else (getattr(self, "chara_file_path", "") or
-                                                             str(charafile.library_dir() / f"{ch['manifest']['id']}{charafile.SUFFIX}"))
+        ident, opened = ch["manifest"]["id"], getattr(self, "chara_file", None)
+        if not (isinstance(path, str) and path):
+            mine = opened and opened["manifest"].get("id") == ident   # 開いているファイルが、保存する人物の物か
+            path = (getattr(self, "chara_file_path", "") if mine else "") or str(charafile.library_path(ident))
         try:
             out = charafile.save(ch, path)
         except (OSError, charafile.BadFile) as e:
             self.notify("保存できませんでした", "error", str(e))
             return ""
-        self._use_character(ch, str(out))
+        if getattr(self, "_chara_closed", "") != ident:   # 「描くのをやめる」を押した人物は、保存しても描く言葉に戻さない
+            self._use_character(ch, str(out))
         self.notify("キャラクターを保存しました", "ok", f"{charafile.summary(ch)}: {out}")
         for w in ch.get("warnings", []):   # .chara を作るときに読めなかった分（学習セットなど）は、黙らず知らせる
             self.notify("保存しましたが、一部を読めませんでした", "info", w)
@@ -358,6 +375,7 @@ class CharaWindowPart:
         return str(out)
 
     def charafile_close(self):
+        self._chara_closed = getattr(self, "chara_id", "")
         self.chara_file, self.chara_file_path = None, ""
         self.studio.character = None
         self.statusBar().showMessage("キャラクターの設定を描く言葉に足すのをやめました", 6000)
@@ -429,7 +447,11 @@ class CharaWindowPart:
         except (charadesign.NotReady, OSError) as e:
             self.notify("設定資料に保存できませんでした", "error", str(e))
             return ""
-        self.chara_id = c["id"]
+        opened = getattr(self, "chara_file", None)
+        if opened and opened["manifest"].get("id") != c["id"]:
+            self._chara_pick(c["id"])   # 別の人物を開いていた。描く言葉と保存先も、いま保存した人物に替える
+        else:
+            self.chara_id = c["id"]
         self.notify("設定資料に保存しました", "ok", f"{name}（色見本 {len(c['palette'])} 色）")
         return c["id"]
 

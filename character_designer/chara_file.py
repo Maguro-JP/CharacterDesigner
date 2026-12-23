@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import io
 import json
+import threading
 import time
+import uuid
 import zipfile
 from pathlib import Path
 
@@ -23,6 +25,9 @@ VERSION = 2
 SUFFIX = ".chara"
 # 設定資料集の文字の欄のうち、profile に持たないもの（ほかの欄で持つ）。qc は検品の内部記録なので .chara には入れない
 _OWN = ("id", "images", "items", "eyes", "expressions", "palette", "loras", "words", "qc")
+
+
+_SAVING = threading.Lock()   # 保存は 1 件ずつ。同じ .chara への保存が重なると、先の保存が後の中身を確定していた
 
 
 class BadFile(ValueError):
@@ -76,13 +81,18 @@ def save(ch: dict, path) -> Path:
     if missing:
         raise BadFile("manifest が指す絵が中身にありません: " + ", ".join(missing))
     path.parent.mkdir(parents=True, exist_ok=True)
-    part = path.with_name(path.name + ".part")
-    with zipfile.ZipFile(part, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr("manifest.json", json.dumps(man, ensure_ascii=False, indent=1))
-        for name, data in ch["files"].items():
-            # 絵と PSD は縮まないので、詰めずに入れる（詰めても数 % で、書く時間だけが延びた）
-            z.writestr(name, data, zipfile.ZIP_STORED if name.endswith((".png", ".jpg", ".psd")) else zipfile.ZIP_DEFLATED)
-    part.replace(path)
+    # 途中の物の名前は保存ごとに変える。同じ名前だと、別の窓の保存が書いた中身を、自分の物として確定してしまう
+    part = path.with_name(f"{path.name}.{uuid.uuid4().hex}.part")
+    with _SAVING:
+        try:
+            with zipfile.ZipFile(part, "w", zipfile.ZIP_DEFLATED) as z:
+                z.writestr("manifest.json", json.dumps(man, ensure_ascii=False, indent=1))
+                for name, data in ch["files"].items():
+                    # 絵と PSD は縮まないので、詰めずに入れる（詰めても数 % で、書く時間だけが延びた）
+                    z.writestr(name, data, zipfile.ZIP_STORED if name.endswith((".png", ".jpg", ".psd")) else zipfile.ZIP_DEFLATED)
+            part.replace(path)
+        finally:
+            part.unlink(missing_ok=True)   # 書けなかったときに途中の物を残さない（書けたときは、もう無い）
     ch["manifest"] = man
     return path
 
@@ -121,7 +131,45 @@ def load(path) -> dict:
     missing = [p for p in _referenced(man) if p not in files]
     if missing:
         raise BadFile("manifest が指す絵が中身にありません: " + ", ".join(missing))
+    _safe_names(man, path.name)
+    _readable_images(man, files, path.name)
     return {"manifest": man, "files": files, "path": str(path)}
+
+
+def _safe_names(man: dict, name: str) -> None:
+    """id と絵の役目は、設定資料集に書くときのファイル名になる。道の区切りが入った物は、置き場の外へ書くので読まない"""
+    for word in [str(man.get("id") or ""), *map(str, man.get("images", {}))]:
+        if word in (".", "..") or any(c in word for c in "/\\:\0"):
+            raise BadFile(f"キャラクターファイルの名前に使えない文字があります（{name}: {word!r}）")
+
+
+def _readable_images(man: dict, files: dict, name: str) -> None:
+    """絵を全部開けることを、窓の人物を替える前に確かめる。替えたあとで落ちると、選んだ人物と描く人物が食い違った"""
+    from PIL import Image
+    for arc in [*man.get("images", {}).values(), *man.get("refset", {}).get("images", [])]:
+        try:
+            Image.open(io.BytesIO(files[arc])).load()
+        except Exception as e:   # noqa: BLE001  壊れ方で例外の型が変わる（形が読めない・途中で切れている・大きすぎる）
+            raise BadFile(f"絵が壊れていて読めません（{name} の {arc}: {type(e).__name__}）") from e
+
+
+def library_path(ident: str, home=None) -> Path:
+    """この人物をライブラリーに置くときの道。同じ名前のファイルが別の人物の物なら、上書きしないように番号を付ける"""
+    d = library_dir(home)
+    n = 1
+    while True:
+        p = d / f"{ident}{'' if n == 1 else f'-{n}'}{SUFFIX}"
+        try:
+            with zipfile.ZipFile(p) as z:
+                man = json.loads(z.read("manifest.json").decode("utf-8"))
+            owner = man.get("id") or (man.get("character") or {}).get("id") or ident
+        except FileNotFoundError:
+            return p
+        except (OSError, KeyError, ValueError, AttributeError, zipfile.BadZipFile):
+            owner = None   # 読めないファイルは、だれの物か分からないので残す
+        if owner == ident:
+            return p
+        n += 1
 
 
 def migrate(man: dict, files: dict) -> tuple[dict, dict]:
@@ -154,8 +202,9 @@ def _referenced(man: dict) -> list[str]:
 
 # ---- 設定資料集と行き来する ----
 
-def from_bible(ident: str, home=None, loras=None) -> dict:
-    """設定資料集の 1 人を .chara の形にする。シートの PSD（<id>-sheet.psd）と、その人の学習セットも入れる"""
+def from_bible(ident: str, home=None, loras=None, spare: dict | None = None) -> dict:
+    """設定資料集の 1 人を .chara の形にする。シートの PSD（<id>-sheet.psd）と、その人の学習セットも入れる。
+    資料に登録した絵のファイルが見つからないときは、同じ人物の前の .chara（spare）が持つ絵を使い、どちらにも無ければ警告に残す"""
     from character_designer import chara_design as charadesign
     b = charadesign.bible(home)
     root = charadesign._home(home)
@@ -168,17 +217,33 @@ def from_bible(ident: str, home=None, loras=None) -> dict:
     m.update(id=ident, eyes=c.get("eyes", {"tags": "", "notes": ""}), expressions=c.get("expressions", []),
              items=c.get("items", []), palette=c.get("palette", []), loras=list(loras if loras is not None else c.get("loras", [])),
              words=dict(c.get("words") or {"prompt": "", "negative": c.get("negative", "")}))
+    warnings = []
+    before = spare if spare and spare["manifest"].get("id") == ident else {"manifest": {}, "files": {}}
+
+    def missing(what: str, old_arc: str, arc: str) -> bool:
+        """置き場から消えた絵を、前の .chara から戻す。戻せたら True。どちらのときも知らせる"""
+        data = before["files"].get(old_arc) if old_arc else None
+        if data is None:
+            warnings.append(f"登録した{what}のファイルが見つからないため、入れていません")
+            return False
+        files[arc] = data
+        warnings.append(f"登録した{what}のファイルが見つからないため、前のキャラクターファイルの絵を使いました")
+        return True
     for role, rel in c.get("images", {}).items():
         p = root / rel
         if p.is_file():
             arc = f"images/{role}{p.suffix.lower()}"
             files[arc] = p.read_bytes()
             m["images"][role] = arc
+        else:
+            old = before["manifest"].get("images", {}).get(role, "")
+            arc = f"images/{role}{Path(old or rel).suffix.lower()}"
+            if missing(f"絵「{role}」（{p.name}）", old, arc):
+                m["images"][role] = arc
     psd = b.BIBLE / "characters" / f"{ident}-sheet.psd"
     if psd.is_file():
         files["sheet.psd"] = psd.read_bytes()
         m["sheet"] = "sheet.psd"
-    warnings = []
     try:
         from atelier.ai import references as refs
         sets = refs.RefSets().for_target("character", ident)
@@ -193,6 +258,11 @@ def from_bible(ident: str, home=None, loras=None) -> dict:
                 arc = f"refs/{i + 1:03d}{p.suffix.lower()}"
                 files[arc] = p.read_bytes()
                 m["refset"]["images"].append(arc)
+            else:
+                old = next((a for a in before["manifest"].get("refset", {}).get("images", []) if Path(a).name == p.name), "")
+                arc = f"refs/{i + 1:03d}{p.suffix.lower()}"
+                if missing(f"参考画像「{p.name}」", old, arc):
+                    m["refset"]["images"].append(arc)
     thumb(ch)
     if warnings:
         ch["warnings"] = warnings   # 呼び出し側（窓の保存・書き出し）が通知に出すための記録。manifest には入れない
@@ -240,9 +310,14 @@ def to_bible(ch: dict, home=None) -> str:
     rs = m.get("refset") or {}
     if rs.get("images"):
         from atelier.ai import references as refs
-        out = []
+        out, used = [], set()
         for arc in rs["images"]:
-            dst = folder / "refs" / Path(arc).name
+            # zip の中では別の場所にある同じ名前の絵を、1 つに重ねない（大文字と小文字だけの違いも、Windows では同じ名前）
+            stem, suffix, n = Path(arc).stem, Path(arc).suffix, 1
+            while (name := f"{stem}{'' if n == 1 else f'-{n}'}{suffix}").casefold() in used:
+                n += 1
+            used.add(name.casefold())
+            dst = folder / "refs" / name
             dst.parent.mkdir(parents=True, exist_ok=True)
             dst.write_bytes(files[arc])
             out.append(str(dst))

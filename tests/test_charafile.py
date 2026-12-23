@@ -147,6 +147,131 @@ def _tiny():
     return TINY if tiny_ready() else None
 
 
+def picture(color, size=(40, 60)) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", size, color).save(buf, "PNG")
+    return buf.getvalue()
+
+
+def person(name, ident, color):
+    from character_designer import chara_file as cf
+    ch = cf.new(name, f"1girl, {name}", "coat", ident=ident)
+    ch["manifest"]["images"] = {"turn-front": "images/turn-front.png"}
+    ch["files"]["images/turn-front.png"] = picture(color)
+    return ch
+
+
+class LossTest(Base):
+    """人物の設定と絵が、替える・開く・保存する操作で消えたり、別の人物の物に置き換わったりしない"""
+
+    def two(self):
+        """窓で A を開き、B は設定資料集にだけある"""
+        from atelier.app.main_window import Window
+        from character_designer import chara_file as cf
+        for m in ("exec", "question", "information", "warning"):
+            p = mock.patch(f"PySide6.QtWidgets.QMessageBox.{m}", return_value=0)
+            p.start()
+            self.addCleanup(p.stop)
+        w = Window()
+        self.addCleanup(self.close_window, w)
+        a = cf.save(person("Aoi", "aoi", "red"), self.d / "aoi.chara")
+        cf.to_bible(person("Beni", "beni", "blue"))
+        self.assertTrue(w.charafile_open(str(a)))
+        return w, a
+
+    def close_window(self, w):
+        w.dirty = False
+        w.close()
+        w.deleteLater()
+        self.qapp.processEvents()
+
+    def test_switching_person_never_overwrites_the_one_opened_before(self):
+        from character_designer import chara_file as cf
+        w, a = self.two()
+        before = a.read_bytes()
+        w._chara_pick("beni")
+        self.assertIn("Beni", w.studio.character["words"])   # 描く言葉も替わる
+        out = Path(w.charafile_save())
+        self.assertEqual(a.read_bytes(), before)
+        self.assertEqual(cf.load(out)["manifest"]["name"], "Beni")
+
+    def test_saving_a_closed_person_does_not_put_the_words_back(self):
+        w, _a = self.two()
+        w.charafile_close()
+        self.assertTrue(w.charafile_save())
+        self.assertIsNone(w.studio.character)
+
+    def test_a_broken_picture_leaves_the_opened_person_as_is(self):
+        from character_designer import chara_file as cf
+        w, a = self.two()
+        bad = person("Beni", "beni", "green")
+        bad["files"]["images/turn-front.png"] = picture("green")[:60]
+        cf.save(bad, self.d / "bad.chara")
+        words, home = w.studio.character, cf.from_bible("beni")["files"]
+        said = []
+        with mock.patch.object(w, "notify", lambda *x, **k: said.append(x)):
+            self.assertFalse(w.charafile_open(str(self.d / "bad.chara")))
+        self.assertIn("turn-front.png", " ".join(map(str, said[0])))
+        self.assertEqual((w.chara_id, w.chara_file_path), ("aoi", str(a)))
+        self.assertIs(w.studio.character, words)
+        self.assertEqual(cf.from_bible("beni")["files"], home)   # 設定資料集の絵も書き換えない
+
+    def test_reference_pictures_with_the_same_name_are_all_kept(self):
+        from character_designer import chara_file as cf
+        ch = person("Aoi", "aoi", "red")
+        arcs = ["refs/a/view.png", "refs/b/view.png", "refs/c/VIEW.png"]
+        for arc, color in zip(arcs, ("red", "blue", "green")):
+            ch["files"][arc] = picture(color)
+        ch["manifest"]["refset"] = {"name": "s", "words": "", "images": arcs}
+        cf.to_bible(ch)
+        back = cf.from_bible("aoi")
+        self.assertEqual([back["files"][x] for x in back["manifest"]["refset"]["images"]], [ch["files"][x] for x in arcs])
+
+    def test_saves_to_the_same_file_do_not_mix(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from character_designer import chara_file as cf
+        path = self.d / "same.chara"
+        with ThreadPoolExecutor(8) as pool:
+            list(pool.map(lambda k: cf.save(person(f"P{k}", f"p{k}", (k, 0, 0)), path), range(24)))   # 落ちた保存は例外で出る
+        got = cf.load(path)
+        self.assertEqual(got["files"]["images/turn-front.png"], picture((int(got["manifest"]["name"][1:]), 0, 0)))
+        self.assertEqual([p.name for p in self.d.glob("*.part")], [])
+
+    def test_a_picture_gone_from_the_folder_is_taken_from_the_old_file_or_told(self):
+        from character_designer import chara_design as cd
+        from character_designer import chara_file as cf
+        old = person("Aoi", "aoi", "red")
+        cf.to_bible(old)
+        (cd._home(None) / cd.bible().load("characters", "aoi")["images"]["turn-front"]).unlink()
+        kept = cf.from_bible("aoi", spare=old)
+        self.assertEqual(kept["files"]["images/turn-front.png"], old["files"]["images/turn-front.png"])
+        lost = cf.from_bible("aoi", spare=person("Beni", "beni", "blue"))   # 別の人物の絵は使わない
+        self.assertEqual(lost["manifest"]["images"], {})
+        self.assertIn("turn-front", lost["warnings"][0])
+
+    def test_names_that_point_outside_the_folder_are_refused(self):
+        from character_designer import chara_file as cf
+        cf.save(person("Aoi", "../../aoi", "red"), self.d / "x.chara")
+        with self.assertRaises(cf.BadFile):
+            cf.load(self.d / "x.chara")
+        ch = person("Aoi", "aoi", "red")
+        ch["manifest"]["images"] = {"../../../front": "images/turn-front.png"}
+        cf.save(ch, self.d / "y.chara")
+        with self.assertRaises(cf.BadFile):
+            cf.load(self.d / "y.chara")
+
+    def test_stopping_a_batch_tells_when_the_drawn_part_was_not_saved(self):
+        from character_designer import chara_batch, chara_design
+        path = str(self.d / "aoi.chara")
+        jobs = [{"path": path, "name": "Aoi", "chara": person("Aoi", "aoi", "red")}]
+        drew = []
+        with mock.patch.object(chara_design, "run_extra", lambda *a, **k: drew.append(1)), \
+                mock.patch.object(chara_design, "sync_chara", side_effect=PermissionError("読み取り専用")):
+            res = chara_batch.run_charas(jobs, None, stopped=lambda: bool(drew))
+        self.assertTrue(res["stopped"])
+        self.assertIn("aoi.chara", res["failed"][0][2])
+
+
 @unittest.skipUnless(_tiny(), "試験用の小さな SDXL が取れません")
 class AppFlowTest(Base):
     def setUp(self):
