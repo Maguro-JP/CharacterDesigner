@@ -30,6 +30,8 @@ FOREARM_LEAST = 0.5  # 腕が胴から離れ始める所を肘とみる、そこ
 HAND_MOST = 0.8    # 手首を探す、手の先から上の長さ（頭の高さの倍。手の長さの上限。私の推測）
 PALM_MOST = 0.5    # 手のひら（手の一番広い所）を探す、手の先から上の長さ（頭の高さの倍。私の推測）
 HAIR_COLOR = 40    # 髪の色とみる、頭の髪の色との差（RGB の成分の差。私の推測）
+FORE_HAND = 1.1    # 手の先が見えるときに延ばす長さ（頭の高さの倍。手首に近い前腕と手。私の推測）
+TIP_LOW = 0.5      # 下ろした手の先の一番低い所（腰から膝までの長さの倍。腿の真ん中。私の推測）
 HAND_LONG = 0.5    # 紙のすき間が消えたあと腕の先として延ばす長さ（頭の高さの倍。手の長さ。私の推測）
 SKIN_LEAST = 0.0015    # 顔とみる肌の塊の、絵に対する最小の広さ
 HEAD_PER_FACE = (1.05, 1.5)   # 頭の高さ（髪を含む）は顔の肌の高さのこの範囲（前髪で顔の上が隠れる分。私の推測）
@@ -306,19 +308,30 @@ def trace_arms(image, mask, cx, half, sh_y, hip_y, H, bottom=None, on_leg=None, 
             r = min(rs, key=lambda r: 0 if r[0] <= x < r[1] else min(abs(r[0] - x), abs(r[1] - 1 - x)))
             return r[1] if sign > 0 else r[0]
         ref = edge_at(chain[-1][1], chain[-1][0])
+        tip_seen = False   # 手の先（縁が内へ急に引っ込む所）まで延ばせたか
         if ref is not None:
             off = ref - chain[-1][0]
             ref_y = chain[-1][1]
             y = int(chain[-1][1]) + 1
+            sure = len(chain)
             while y < hi:
-                if y - ref_y > HAND_LONG * H:   # 延ばすのは手の長さまで（手より先の主役の形の縁を腕とたどらない）
+                if y - ref_y <= HAND_LONG * H:   # 延ばすのは手の長さまで（手より先の主役の形の縁を腕とたどらない）
+                    sure = len(chain)
+                elif bottom is None or y - ref_y > FORE_HAND * H or y > hip_y + TIP_LOW * (bottom - hip_y):
+                    del chain[sure:]
                     break
                 e = edge_at(y, ref - sign * 1)
                 if e is None or abs(e - ref) > 0.15 * H:
+                    # 縁が内へ急に引っ込む所が手の先。すき間が前腕の途中で消えた腕（手が腿に触れた立ち姿）は、手の長さより先まで
+                    # 続くので、手の先が見えているときだけ前腕と手の長さまで延ばす
+                    if e is None or (e - ref) * sign > 0:
+                        del chain[sure:]
+                    else:
+                        tip_seen = len(chain) > sure
                     break
                 chain.append((e - off, float(y)))
                 y += 1
-        if on_leg is not None:
+        if on_leg is not None and not tip_seen:
             chain = _off_leg(chain, sign, H, on_leg)
         joined = _on_mask(mask, (x_sh, sh_y), chain[0])
         if chain[-1][1] < hip_y - 0.6 * H:

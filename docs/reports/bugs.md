@@ -77,11 +77,11 @@
 
 ## B-006 体の点を読めない絵のアタリで、膝・足首・頭の印が絵の体とずれる
 - 重さ: 重い
-- 状態: 未修正
+- 状態: 修正済み
 - 見つけた日: 2026-12-24
 - 知った所: 拡張の有無を並べた比べ（AtelIer の atelier/bench/with_without.py）
 - 症状: 体の点を読む模型が無いときや、点が読めないときの見当（atelier_parts/figure_guess.py）で、立ち姿の膝の印が腿の途中に、頭の丸が頭より大きく出る
 - 再現の手順: AtelIer で python3 -m atelier.bench.with_without 出力 library/samples/people/anime-ideal-female.png を流し、アタリの絵を見る
-- 直したコミット:
-- 修正版:
-- 直した日:
+- 直したコミット: 胸の肌を顔から外す、腿に触れた手の先で腕を止める、真っすぐな腕の肘を割合で直す（atari_body.py、figure_guess.py）
+- 修正版: 0.5.45
+- 直した日: 2026-12-24
