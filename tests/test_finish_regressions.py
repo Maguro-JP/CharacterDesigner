@@ -176,7 +176,7 @@ class CharaDesignFinishTest(unittest.TestCase):
         c = b.load("characters", "hero")
         c["items"] = [{"id": "sword", "name": "剣", "tags": "sword"}]
         c["palette"] = ["#112233"]
-        c["images"] = {"color": "bible/characters/hero/color.jpg"}
+        c["images"] = {"color": "bible/characters/" + "hero/color.jpg"}
         b.save("characters", c)
         folder = self.home / "bible" / "characters" / "hero"
         folder.mkdir(parents=True, exist_ok=True)

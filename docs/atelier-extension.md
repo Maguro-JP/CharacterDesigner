@@ -19,6 +19,21 @@ CharacterDesigner は AtelIer のために設計するが、単体のアプリ�
 
 AtelIer の側の決まりは、AtelIer の `docs/knowledge/integration.md` の「拡張の設計」と「インストーラーどうしの連携」。
 
+## AtelIer が読む部品
+
+`character_designer/atelier_parts/` は、AtelIer が人物を描くとき・検品するときに読む部品です。AtelIer 0.1.512 からは AtelIer の中に人物の部品が無く、この拡張があればここの物で描きます。
+
+- `__init__.py` の `API`（口の版）が AtelIer の `atelier/specialties.py` の `api` と同じ物だけが読まれる。名前や返す物の形を変えるときは、両方を一緒に上げる
+- 部品を変えたら `REVISION` を 1 つ上げる。同じ拡張が 2 か所にあるときは、数の大きい方が読まれる
+- 互いを読むときは `from atelier.person import ...` と書く。この置き場の名前で読むと、同じ部品と模型が 2 つずつ読まれる
+
+試験は AtelIer と一緒に流す。
+
+```bash
+cd <AtelIer の置き場>
+ATELIER_PERSON_DIR=<ここ>/character_designer/atelier_parts PYTHONPATH=.:<ここ>/tests/atelier_parts python3 -m unittest test_eye_fit
+```
+
 ## AtelIer が統括する（配る物と開発の向き）
 
 AtelIer が 6 つのデザイナーを統括する。開発はデザイナーごとのリポジトリで分担するが、CharacterDesigner の開発は AtelIer のためにする

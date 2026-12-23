@@ -38,6 +38,8 @@ CharacterDesigner/
 |---|---|---|
 | `chatdraw/` `tools/` `packaging/` `templates/` | 道具（プログラム、アプリ、配布物の作り方、ほかのリポジトリへ配るひな型） | 絵、知見の文章 |
 | `chatdraw/styleprev/` | 画風の変更のメニューに出す予想図（見本の 1 枚を本物の絵の模型で各画風に変えた小さな絵。`chatdraw/restyle_verify.py` の出力から作る） | 利用者の絵、大きな絵 |
+| `character_designer/atelier_parts/` | AtelIer が人物を描くときに読む部品（目・口・手・髪・体の骨組み・人物の検品）。`atelier.person.<名前>` として読まれる | 窓やメニュー、人物以外にも使う道具（それは AtelIer） |
+| `tests/atelier_parts/` | 上の部品の試験。AtelIer と一緒に流す | この拡張の窓の試験（それは `tests/` 直下） |
 | `character_designer/icon/` | AtelIer のタイトルの画面のタイルに出す絵（title.png。拡張だけの Setup の extension.json の image が指す） | アイコン以外の絵 |
 | `chatdraw/icon/` | アプリのアイコンの絵（app.png は PC 用で窓とインストーラーの .ico の元、mobile.png はスマホ・タブレット用） | アイコン以外の絵 |
 | `styles/` | 道具が読む数字の決まり（作風、ジャンルの頭身、学んだ基準、模型の癖） | 文章の説明（それは `docs/knowledge/`） |

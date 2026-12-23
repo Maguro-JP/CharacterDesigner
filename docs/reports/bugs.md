@@ -38,7 +38,7 @@
 - 症状: tests/test_report_regressions.py の test_missing_images_are_skipped が、一時フォルダーに作る見本の manifest に、bible の下の hero の絵 2 つ（view-front と expr-smile）の名前を書いている。tools/library_check.py --check が、この 2 つをリポジトリの絵への参照と読んで「壊れた参照 2」で 1 を返す
 - 再現の手順: python3 tools/library_check.py --check
 - 直したコミット: 65cc85a（claude/SYNC-20261205 の PR でマージ）
-- 修正版:
+- 修正版: 0.5.44
 - 直した日: 2026-12-05 01:27
 - 担当: Agent（B-002 の担当）（2026-12-05 01:21）
 
@@ -63,3 +63,25 @@
 - 直したコミット: 1a85843
 - 修正版:
 - 直した日: 2026-12-05 18:30
+
+## B-005 道具（tools/gen/filters.py）で描く前の判定が ImportError で落ち、言葉から描く道具が動かない
+- 重さ: 重い
+- 状態: 修正済み
+- 見つけた日: 2026-12-24
+- 知った所: 部品を移したあとの試験の一式（13 件が同じ訳で落ちた）
+- 症状: 判定を AtelIer の部品から読んでいた。AtelIer がその部品を持たなくなったので、描く前に必ず落ちた
+- 再現の手順: python3 -m unittest tests.test_baseline tests.test_free_dict tests.test_qc_legs
+- 直したコミット: 判定を tools/gen/child_safety.py に置き、このリポジトリだけで動く形にした
+- 修正版: 0.5.44
+- 直した日: 2026-12-24
+
+## B-006 体の点を読めない絵のアタリで、膝・足首・頭の印が絵の体とずれる
+- 重さ: 重い
+- 状態: 未修正
+- 見つけた日: 2026-12-24
+- 知った所: 拡張の有無を並べた比べ（AtelIer の atelier/bench/with_without.py）
+- 症状: 体の点を読む模型が無いときや、点が読めないときの見当（atelier_parts/figure_guess.py）で、立ち姿の膝の印が腿の途中に、頭の丸が頭より大きく出る
+- 再現の手順: AtelIer で python3 -m atelier.bench.with_without 出力 library/samples/people/anime-ideal-female.png を流し、アタリの絵を見る
+- 直したコミット:
+- 修正版:
+- 直した日:

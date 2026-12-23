@@ -125,7 +125,7 @@ class FileTest(Base):
         self.assertEqual(sorted(m["images"]), ["color", "expr-smile", "turn-front"])
         self.assertEqual(m["sheet"], "sheet.psd")
         self.assertEqual(len(m["refset"]["images"]), 1)
-        self.assertEqual(len(m["expressions"]), len(b.DEFAULT_EXPRESSIONS))
+        self.assertEqual(m["expressions"], [])   # 既定の表情は書かない。固有の表情だけを持つ（既定は資料の側がいつも足す）
         path = charafile.save(ch, self.d / "hero.chara")
         # 別の手元（空の置き場）に戻す
         with mock.patch("atelier.files.paths.HOME", self.d / "other"), mock.patch("atelier.files.paths.data_home", lambda: self.d / "data2"):
