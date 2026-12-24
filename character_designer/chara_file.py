@@ -53,7 +53,8 @@ def files_in_library(home=None) -> list[Path]:
         except OSError:
             return None   # 並べ替えの最中に消えたファイルは、その 1 件だけ飛ばして一覧全体は落とさない
 
-    pairs = [(mtime(p), p) for p in d.glob(f"*{SUFFIX}")]
+    # 保存と読み込みは大文字の .CHARA も受け付けるので、一覧も同じ基準で拾う（glob は Windows 以外で大文字を区別し、一覧から漏れていた）
+    pairs = [(mtime(p), p) for p in d.iterdir() if p.suffix.lower() == SUFFIX]
     return [p for t, p in sorted((x for x in pairs if x[0] is not None), key=lambda x: x[0], reverse=True)]
 
 
