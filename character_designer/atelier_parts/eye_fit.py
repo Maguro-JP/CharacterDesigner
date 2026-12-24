@@ -26,9 +26,24 @@ STEP_LEAST = 9.0                  # 瞳の縁とみる、内と外の色の差�
 BOTTOM_STEP, BOTTOM_AROUND = 9.0, 0.7   # 瞳の下の縁の線とみる色の差と、続く割合の下限（私の推測）
 RIM_STEP = 8.0                    # 瞳の縁とみる、外と内の明るさの差（私の推測）
 SEEN_LEAST, RIM_LEAST, SIDE_LEAST = 0.93, 0.7, 0.8   # 瞳と認める、縁の続く割合の下限（見本で測った値は docs/knowledge/accuracy.md）
+SLIM, SLIM_MOST = 1.5, 1.15       # 縦に長い楕円とみる縦横の比と、そのとき横の縁を外へ探す幅の上限（縦の半径の倍。私の推測）
 WIDER_MOST = 1.4                  # 瞳の横の縁を外へ探す幅の上限（当てた半径の倍。私の推測）
 SOME_SEEN, SOME_RIM, SOME_SIDE = 0.84, 0.65, 0.5   # 縁が一部だけ見える瞳を候補にする下限（library の人物 37 枚で、外れの出ない組を選んだ）
 OFTEN = 3                         # 縁が一部だけ見える瞳を採るのに要る、そろった回数（同じ 37 枚で選んだ。2 回では目尻を採った）
+SOUGHT = (130, 80, 100)           # 点が目から大きく外れた絵で、瞳を探す広さ（2 つの目の点の真ん中から、横・上・下）
+SOUGHT_SKIN = 0.1                 # その広さの中の肌の割合の下限（私の推測）
+SOUGHT_SEEN = 0.6                 # 丸の候補にする、縁の続く割合の下限（私の推測）
+SOUGHT_MOST, SOUGHT_PAIRS = 10, 4 # 残す丸の数と、測ってみる対の数（私の推測）
+SOUGHT_GAP, SOUGHT_TILT = (0.8, 1.8), 0.45   # 対とみる、丸の間（目の点の間の倍）と傾きの上限（私の推測）
+SOUGHT_MOVES = (-0.06, -0.03, 0.0, 0.03, 0.06)   # 見つけた対の所で、測る点を動かす幅（丸の間の倍。私の推測）
+SOUGHT_FAR = 0.6                  # 採る瞳の、目の点からの離れ（左右の平均）の上限（目の点の間の倍。library で探し当てた 20 枚は 0.59 以下。頬に落ちた点から目を拾わない）
+SOUGHT_STEPS = 3                  # 読めた瞳の中心へ移って測り直す回数の上限（私の推測）
+SOUGHT_OFTEN, SOUGHT_SIDE = 5, 0.6   # 測り直してそろった回数（25 回のうち）と、左右の縁の続く割合の下限（この行から下は、測れない絵 47 枚の候補を目で分けて決めた）
+SOUGHT_LEAST = 10.5               # 瞳の横の半径の下限。これより小さい瞳（写真に近い絵）は、目尻のまつ毛の束と見分けられない
+SOUGHT_OUT, SOUGHT_BELOW = 41.0, 12.0   # 瞳の左右と下のすぐ外の、肌・白からの遠さの上限（瞳は 27〜38 と 2〜8、目尻は 45 以上か 13 以上）
+SOUGHT_DARK = 12.0                # 瞳の中の左右それぞれの明るさの下限（正しい瞳は 15 以上、目尻の黒へ寄った丸は 9）
+RIM_BESIDE, LOWER_APART, LOWER_LEAST = 4.0, 6.0, 8.0   # 下まぶたを切る瞳の縁との離れと、引くのに要る目尻の離れと長さ（私の推測）
+LASH_STEP = 15.0                  # まつ毛の線があるとみる、両脇との明るさの差（私の推測）
 LOWER_STEP = 4.0                  # 下まぶたとみる、白目・瞳から肌への変わり目の強さの下限（私の推測）
 LID_STEP = 14.0                   # 上まぶたの線とみる、すぐ上の肌との明るさの差の下限（私の推測）
 
@@ -124,54 +139,152 @@ def measure(image, points):
         if found is not None:
             break
     if found is None:
-        found = _agreed(lab, a, b, gap) or _often(lab, a, b, gap)
+        kept = {}
+        found = _agreed(lab, a, b, gap, kept=kept) or _often(lab, a, b, gap, kept)
+    sought = found is None
+    if sought:
+        found = _sought(rgb, lab, a, b, gap)
     if found is None:
         return None
     # 見つけた瞳の中心から、もう一度測る（点のずれた向きによらず、同じ形になる）
-    return [_eye(rgb, e) for e in _wider(_pair(lab, [_place(e, *e["iris"][:2]) for e in found]) or found)]
+    return [_eye(rgb, e, sought) for e in _wider(_pair(lab, [_place(e, *e["iris"][:2]) for e in found]) or found, sought)]
 
 
-def _wider(eyes):
+def _wider(eyes, sought=False):
     """瞳の楕円を、左右の本当の縁まで広げる。当てはめは暗い芯を囲んだ所で止まり、瞳が元の絵より細く引かれた（B-521）。
     両目の左右の 4 つの縁が、どれもはっきり読めたときだけ広げ、狭めはしない。瞳であることの確かめは済んでいる"""
     import numpy as np
     from scipy import ndimage
     edges = []
+    # 縦に長い楕円は、瞳の中の濃い所と、下の縁の線を一緒に囲んでいる。左右の縁の線は、その外にある
+    slim = sought and eyes[0]["iris"][3] >= SLIM * eyes[0]["iris"][2]
+    most = max(WIDER_MOST * eyes[0]["iris"][2], SLIM_MOST * eyes[0]["iris"][3] if slim else 0.0)
     for e in eyes:
         cx, cy, rx, ry = e["iris"]
         lum = ndimage.gaussian_filter(e["patch"][..., 0], 0.7)
         rows = cy + np.linspace(-0.25, 0.2, 9) * ry   # 瞳の一番広い高さ（下寄りで測ると、すぼまる分だけ狭く読む）
-        out = np.arange(rx - 3.0, WIDER_MOST * rx + 0.1, 0.5)
+        out = np.arange(rx - 3.0, most + 0.1, 0.5)
 
         def at(xs):
             return np.median([ndimage.map_coordinates(lum, [np.full(len(xs), y + UP), xs + HALF_W], order=1, mode="nearest") for y in rows], 0)
         for way in (-1, 1):
             step = at(cx + way * (out + 1.5)) - at(cx + way * (out - 1.5))
             k = int(step.argmax())
+            if slim:   # 一番外のはっきりした縁
+                k = max([i for i in range(1, len(out) - 1) if step[i] >= 2 * RIM_STEP and step[i - 1] <= step[i] >= step[i + 1]], default=k)
             if step[k] < 2 * RIM_STEP:
                 return eyes
             edges.append(cx + way * out[k])
     rx = eyes[0]["iris"][2]
-    wide = min(WIDER_MOST * rx, sum((edges[i + 1] - edges[i]) / 2 for i in (0, 2)) / 2)
+    wide = min(most, sum((edges[i + 1] - edges[i]) / 2 for i in (0, 2)) / 2)
     if wide <= rx:
         return eyes
     return [dict(e, iris=((edges[2 * i] + edges[2 * i + 1]) / 2, e["iris"][1], wide, e["iris"][3])) for i, e in enumerate(eyes)]
 
 
-def _often(lab, a, b, gap):
+def _often(lab, a, b, gap, kept=None):
     """縁が一部だけ見える瞳を、点を広く動かして測り、OFTEN 回以上そろった物を返す。無ければ None。
     まつ毛や影を読んだ楕円は、測る点を動かすと場所と大きさが変わる。瞳は同じ所に来る"""
-    return _agreed(lab, a, b, gap, (SOME_SEEN, SOME_RIM, SOME_SIDE), OFTEN, WIDE[::2])
+    return _agreed(lab, a, b, gap, (SOME_SEEN, SOME_RIM, SOME_SIDE), OFTEN, WIDE[::2], kept)
 
 
-def _agreed(lab, a, b, gap, sure=(SEEN_LEAST, RIM_LEAST, SIDE_LEAST), least=2, moves=WIDE):
+def _seeds(rgb, lab, a, b, gap):
+    """体の点の周り（SOUGHT の広さ）で、内が肌・白から遠く、左右と下の外が近い丸を総当たりで探し、良い順に (点数, x, y) を返す。
+    座標は 2 つの目の点の真ん中が原点、単位は 2 つの目の点の間の 100 分の 1"""
+    import numpy as np
+    from scipy import ndimage
+    from atelier.person import eye_strokes
+    half, up, down = SOUGHT
+    tx, ty = (b[0] - a[0]) / gap, (b[1] - a[1]) / gap
+    ys, xs = np.mgrid[-up:down + 1, -half:half + 1].astype(float) * gap / 100
+    at = [(a[1] + b[1]) / 2 + xs * ty + ys * tx - 0.5, (a[0] + b[0]) / 2 + xs * tx - ys * ty - 0.5]
+    patch = np.stack([ndimage.map_coordinates(lab[..., k], at, order=1, mode="nearest") for k in range(3)], -1)
+    core = ndimage.map_coordinates(eye_strokes._core(rgb).astype(np.float32), at, order=1, mode="constant") > 0.5
+    if core.mean() < SOUGHT_SKIN:
+        return []
+    far = _far(patch, np.median(patch[core], axis=0))
+    disk = ndimage.grey_closing(far, footprint=np.hypot(*np.mgrid[-4:5, -4:5]) <= 4.2)
+    f, g = (ndimage.gaussian_filter(np.minimum(m, FAR_MOST), 1.0) for m in (far, disk))
+    pad = 48
+    f, g = np.pad(f, pad, mode="edge"), np.pad(g, pad, mode="edge")
+    h, w = far.shape
+
+    def moved(m, x, y):
+        i, j = pad + int(round(y)), pad + int(round(x))
+        return m[i:i + h, j:j + w]
+    angles = np.radians(np.arange(*ANGLES))
+    best = np.full((h, w), -np.inf)
+    for rx in range(10, 31, 2):
+        for ry in (rx, 1.3 * rx):
+            total, seen = np.zeros((h, w)), np.zeros((h, w))
+            for c, s in zip(np.cos(angles), np.sin(angles)):
+                body = moved(g, 0.65 * rx * c, 0.65 * ry * s)
+                step = np.minimum(moved(g, (rx - 2) * c, (ry - 2) * s), body + 4) - moved(f, (rx + 2.5) * c, (ry + 2.5) * s)
+                total += np.clip(step, -15, 30) + 0.6 * body
+                seen += step > STEP_LEAST
+            best = np.maximum(best, np.where(seen >= SOUGHT_SEEN * len(angles), total / len(angles), -np.inf))
+    top = (best == ndimage.maximum_filter(best, size=17)) & np.isfinite(best)
+    return sorted(((float(best[i, j]), float(j - half), float(i - up)) for i, j in zip(*np.nonzero(top))), reverse=True)[:SOUGHT_MOST]
+
+
+def _sought(rgb, lab, a, b, gap):
+    """体の点が目から大きく外れた絵で、瞳らしい丸の対を点の周りから探し、そこで測り直す。無ければ None。
+    全身の絵では顔が小さく、点が瞳から目の間の 3 割ほど外れ、2 つの点の間も本当の目の間より 3 割ほど狭く読まれる。点を一緒に
+    動かすだけでは両目に乗る位置が無く、はっきり描けた目でも測れなかった"""
+    tx, ty = (b[0] - a[0]) / gap, (b[1] - a[1]) / gap
+    seeds = _seeds(rgb, lab, a, b, gap)
+    pairs = []
+    for i, p in enumerate(seeds):
+        for q in seeds[i + 1:]:
+            l, r = sorted((p, q), key=lambda s: s[1])
+            wide, tall = r[1] - l[1], abs(r[2] - l[2])
+            if SOUGHT_GAP[0] <= wide / 100 <= SOUGHT_GAP[1] and tall <= SOUGHT_TILT * wide and l[1] < 0 < r[1]:
+                pairs.append((p[0] + q[0], l, r))
+    for _score, l, r in sorted(pairs, reverse=True)[:SOUGHT_PAIRS]:
+        ends = [((a[0] + b[0]) / 2 + (x * tx - y * ty) * gap / 100, (a[1] + b[1]) / 2 + (x * ty + y * tx) * gap / 100) for _s, x, y in (l, r)]
+        sure = SOME_SEEN, SOME_RIM, SOUGHT_SIDE
+        for _step in range(SOUGHT_STEPS):   # 丸は瞳の端に寄って見つかることがあり、対の間が瞳の間とずれる。読めた瞳の中心へ移って測り直す
+            wide, kept = math.dist(*ends), {}
+            if _agreed(lab, *ends, wide, sure, 1, SOUGHT_MOVES[::2], kept) is None:   # 9 か所で 1 度も瞳に見えない対は、残りを測らない（速さ）
+                break
+            got = _agreed(lab, *ends, wide, sure, SOUGHT_OFTEN, SOUGHT_MOVES, kept)
+            if got is None:
+                break
+            ends = [_place(e, *e["iris"][:2]) for e in got]
+            if sum(math.dist(p, q) for p, q in zip(ends, (a, b))) / 2 > SOUGHT_FAR * gap:
+                break
+            if all(_stands_alone(e) for e in got):
+                return got
+    return None
+
+
+def _stands_alone(eye):
+    """瞳の大きさがあり、左右と下のすぐ外が肌か白目か。目尻のまつ毛の束、閉じたまぶた、眉、耳の影の丸は、どこかの外が暗い"""
+    import numpy as np
+    from scipy import ndimage
+    cx, cy, rx, ry = eye["iris"]
+    if rx < SOUGHT_LEAST:
+        return False
+    far = ndimage.gaussian_filter(np.minimum(eye["far"], FAR_MOST), 0.7)
+    ys, xs = np.mgrid[-UP:DOWN + 1, -HALF_W:HALF_W + 1]
+    d = np.hypot((xs - cx) / rx, (ys - cy) / ry)
+    level = np.abs(ys - cy - 0.1 * ry) <= 0.35 * ry
+    left, right = (level & (way * (xs - cx) > rx + 2) & (way * (xs - cx) <= rx + 8) for way in (-1, 1))
+    below = (ys > cy) & (np.abs(xs - cx) < 0.5 * rx) & (d > 1.12) & (np.hypot((xs - cx) / (rx + 8), (ys - cy) / (ry + 8)) < 1)
+    lum = eye["patch"][..., 0]
+    if min(float(lum[level & (d < 0.9) & (way * (xs - cx) > 0.4 * rx)].mean()) for way in (-1, 1)) < SOUGHT_DARK:
+        return False   # 目尻や髪の黒い所へ寄った丸
+    return all(m.any() and float(far[m].mean()) <= most for m, most in ((left, SOUGHT_OUT), (right, SOUGHT_OUT), (below, SOUGHT_BELOW)))
+
+
+def _agreed(lab, a, b, gap, sure=(SEEN_LEAST, RIM_LEAST, SIDE_LEAST), least=2, moves=WIDE, kept=None):
     """点を広く動かして測り、2 回以上そろった瞳のうち一番多くそろった物を返す。無ければ None。
     体の点が数画素ずれただけで、形のはっきりした目でも測れない位置が多く、線画の目が切れ端になった（B-519）。
     目でない所を読んだ楕円は、動かすたびに場所と大きさが変わるので、1 回だけの物は使わない"""
     hits = []
     for dy in moves:
         for dx in moves:
-            pair = _pair(lab, [(x + dx * gap, y + dy * gap) for x, y in (a, b)], sure)
+            pair = _pair(lab, [(x + dx * gap, y + dy * gap) for x, y in (a, b)], sure, kept)
             if pair is not None:
                 at = [(*_place(e, *e["iris"][:2]), *e["iris"][2:]) for e in pair]
                 if abs(math.dist(at[0][:2], at[1][:2]) / gap - 1) <= APART:
@@ -184,8 +297,14 @@ def _agreed(lab, a, b, gap, sure=(SEEN_LEAST, RIM_LEAST, SIDE_LEAST), least=2, m
     return hits[votes.index(max(votes))][0] if votes and max(votes) >= least else None
 
 
-def _pair(lab, points, sure=(SEEN_LEAST, RIM_LEAST, SIDE_LEAST)):
-    """左右の目の点（左から）の周りで測った 2 つの目。確かでなければ None"""
+def _pair(lab, points, sure=(SEEN_LEAST, RIM_LEAST, SIDE_LEAST), kept=None):
+    """左右の目の点（左から）の周りで測った 2 つの目。確かでなければ None。kept（dict）を渡すと、同じ点で測った物を使い回す"""
+    if kept is not None:
+        key = tuple(points)
+        if key not in kept:
+            kept[key] = _pair(lab, points, (0, 0, 0))
+        out = kept[key]
+        return out if out is not None and all(_sure(e, sure) for e in out) else None
     a, b = points
     gap = math.dist(a, b)
     if gap < LEAST_GAP or b[0] <= a[0]:
@@ -199,11 +318,12 @@ def _pair(lab, points, sure=(SEEN_LEAST, RIM_LEAST, SIDE_LEAST)):
     if any(e is None for e in out):
         return None
     # 点が目から外れた、髪を瞳と読んだ目は使わない。片方でも確かでなければ両方やめて、前のなぞり方のままにする
-    for e in out:
-        around, sides = _rim(e)
-        if e["seen"] < sure[0] or around < sure[1] or sides < sure[2]:
-            return None
-    return out
+    return out if all(_sure(e, sure) for e in out) else None
+
+
+def _sure(eye, sure):
+    around, sides = _rim(eye)
+    return eye["seen"] >= sure[0] and around >= sure[1] and sides >= sure[2]
 
 
 def _place(eye, x, y):
@@ -307,7 +427,7 @@ def _lower(eye):
     return [(float(c), float(q)) for c, q in zip(cols, y)]
 
 
-def _eye(rgb, eye):
+def _eye(rgb, eye, sought=False):
     """測った形を、元の絵の座標の dict（eye_strokes.find と同じ形）にする"""
     import numpy as np
     from atelier.person import eye_strokes
@@ -336,14 +456,47 @@ def _eye(rgb, eye):
         upper = upper[::-1]
     else:
         lower = lower[::-1]   # 下まぶたは目尻から目頭へ
+    # 下まぶたの線は、瞳の縁に触れる手前まで。瞳の縁に沿って下がる目では引かない（瞳の縁が 2 本の線になる）
+    def outside(q, room):
+        return math.hypot((q[0] - cx) / (rx + room), (q[1] - cy) / (ry + room)) > 1
+    if sought:
+        out_first = low if eye["side"] < 0 else low[::-1]
+        free = next((i for i, q in enumerate(out_first) if not outside(q, RIM_BESIDE)), len(out_first))
+        if free < 2 or not outside(out_first[0], LOWER_APART) or math.dist(out_first[0], out_first[free - 1]) < LOWER_LEAST:
+            free = 0
+        lower = lower[:free]
     ix, iy = out(cx, cy)
     iris = (ix, iy, rx * unit, ry * unit)
     lum, sat = eye_strokes._lum_sat(rgb[y0:y1, x0:x1])
     # 光は瞳の上の側に入る。中心より下の白い所は瞳の下の反射で、輪にして引くと瞳の中の切れ端になる
     shines = [r for r in eye_strokes._shines(lum, sat, mask, (x0, y0), iris) if sum(q[1] for q in r) / len(r) <= iy]
-    return dict(box=(x0, y0, x1, y1), mask=mask, measured=True, upper=upper, lower=lower, iris=iris, pupil=(ix, iy - 0.15 * ry * unit),
+    made = dict(box=(x0, y0, x1, y1), mask=mask, measured=True, upper=upper, lower=lower, iris=iris, pupil=(ix, iy - 0.15 * ry * unit),
                 width=float(x1 - x0), height=float(y1 - y0), inner_left=eye["side"] > 0, fits=True,
                 shines=shines)
+    if sought:   # 点の周りから探した目は、元の絵に線のある所だけを引く（eye_strokes の cut_paths と strokes、bangs_lines もこの印を見る）
+        made["sought"] = True
+        made["lashes"] = [p for p in eye_strokes.lash_paths(made) if _is_line(rgb, p, unit)]
+    return made
+
+
+def _is_line(rgb, path, unit):
+    """元の絵のその所に、両脇より暗い線があるか（まつ毛。無い所には引かない）"""
+    import numpy as np
+    from scipy import ndimage
+    from atelier.ai import stroke_shapes as sh
+    q = np.array(sh.densify([tuple(p[:2]) for p in path], 1.0))
+    if len(q) < 3:
+        return False
+    way = np.gradient(q, axis=0)
+    way /= np.maximum(np.linalg.norm(way, axis=1, keepdims=True), 1e-6)
+    side = np.stack([-way[:, 1], way[:, 0]], 1)
+    lum = rgb.astype(np.float32) @ np.array([0.299, 0.587, 0.114], np.float32)
+
+    def at(d):
+        x, y = (q + side * d * unit).T
+        return ndimage.map_coordinates(lum, [y - 0.5, x - 0.5], order=1, mode="nearest")
+    middle = np.min([at(d) for d in (-2, 0, 2)], axis=0)
+    return float((np.minimum(at(-6), at(6)) - middle > LASH_STEP).mean()) >= 0.6
 
 
 def _rim(eye):

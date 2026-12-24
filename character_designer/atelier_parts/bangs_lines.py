@@ -19,6 +19,7 @@ SKIN_LIKE = 0.85         # 島の色が肌とみる、肌からの差（APART �
 CORNER = 75.0            # 毛先・束の付け根とみる角（向きの変わり。度。私の推測）
 BESIDE = 0.035           # 境の線と同じ所を引いているとみる、前の線との距離（2 つの目の間の倍。私の推測）
 SCRAP = 0.35             # 見る広さの中で、髪のむらの切れ端とみる線の長さの上限（2 つの目の間の倍。私の推測）
+FOLD, FOLD_HIGH = 0.1, 0.25   # 二重の線とみる、上まぶたとの間の変わり方と、離れの上限（2 つの目の間の倍。私の推測）
 
 
 def _points(points):
@@ -170,6 +171,24 @@ def _locks(points, gap):
     return [p for p in out if len(p) >= 2]
 
 
+def _fold(run, eyes, scale, gap):
+    """点の周りから探した目の、上まぶたのすぐ上をまぶたに沿って走る線（二重）か"""
+    if not (eyes and all(e.get("sought") for e in eyes)):
+        return False
+    for e in eyes:
+        lid = [(x * scale[0], y * scale[1]) for x, y in e["upper"]]
+        high = []
+        for x, y in run:
+            over = min(lid, key=lambda q: abs(q[0] - x))
+            if abs(over[0] - x) > FOLD * gap:
+                break
+            high.append(over[1] - y)
+        else:
+            if 0 < min(high) and max(high) <= FOLD_HIGH * gap and max(high) - min(high) <= FOLD * gap:
+                return True
+    return False
+
+
 def place(reference, paths, major, points, eyes=None, size=None):
     """前髪の毛先の線を足し、同じ所を引いていた前の線と、髪のむらの切れ端を外した (道, 主の線の数)。
     paths は size（線画の紙）の座標、points と eyes は元の絵の座標。毛先が測れなければ、受け取った道をそのまま返す"""
@@ -208,7 +227,8 @@ def place(reference, paths, major, points, eyes=None, size=None):
             if keep:
                 run.append(tuple(q[:2]))
                 continue
-            if len(run) >= 2 and _length(run) >= SCRAP * gap:
+            # 上まぶたのすぐ上を沿う線（二重）は、前髪の毛先に触れて切れた残りが短くても、髪の切れ端ではないので残す
+            if len(run) >= 2 and _length(run) >= (LENGTH if _fold(run, eyes, (sx, sy), gap) else SCRAP) * gap:
                 piece = sh.rdp(run, 0.4)
                 (first if i < major else second).append(type(path)(piece) if type(path) is not list else piece)
             run = []

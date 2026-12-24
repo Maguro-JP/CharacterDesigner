@@ -74,6 +74,21 @@ class EyeFitTest(unittest.TestCase):
             self.assertGreater(2 * rx, 0.9 * sum(sides), (eye["iris"], sides))
             self.assertLess(2 * rx, 1.15 * sum(sides), (eye["iris"], sides))
 
+    def test_points_far_off_the_eyes_still_find_the_irises(self):
+        """小さな顔では、体の点が瞳から目の間の 2 割前後ずれ、2 点の間も本当の目の間より狭く読まれる。前はどう動かしても両目に乗らず、
+        はっきり描けた目が切れ端の線になった"""
+        picture = Image.open(Path(atelier.__file__).resolve().parents[1] / "tests" / "fixtures" / "eyes-under-bangs.png").convert("RGB")
+        eyes = (66.5, 72), (134.5, 57.5)
+        for part, dx, dy in ((0.7, 0, 0), (0.7, 12, 8), (0.75, -6, 4)):
+            left, right = ((100.5 + (x - 100.5) * part + dx, 64.75 + (y - 64.75) * part + dy) for x, y in eyes)
+            got = eye_fit.measure(picture, {"left_eye": right, "right_eye": left})
+            self.assertIsNotNone(got, (part, dx, dy))
+            for eye, centre in zip(got, eyes):
+                self.assertLess(math.dist(eye["iris"][:2], centre), 4.0, (part, dx, dy))
+                # 下まぶたを瞳の縁に重ねない（1 本の縁が 2 本の線になる）
+                cx, cy, rx, ry = eye["iris"]
+                self.assertTrue(all(math.hypot((x - cx) / rx, (y - cy) / ry) > 1 for x, y in eye["lower"]), eye["lower"])
+
     def test_no_eye_under_the_points_gives_none(self):
         """点が目に無い（頬、マフラー、無地）、点が無い、小さすぎる絵では、作り物の目を返さない"""
         self.assertIsNone(eye_fit.measure(self.picture, {}))
