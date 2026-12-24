@@ -31,6 +31,24 @@ SHINE_LEAST = 0.01     # ハイライトの線を引く粒の広さの下限（�
 SHINE_MOST = 0.35      # ハイライトとみる広さの上限（瞳の楕円の広さの倍。これより広い白は白目。私の推測）
 SHINE_IN = 1.0         # ハイライトの粒は、瞳の楕円（中心からの距離の倍）の内に収まる（はみ出す白は白目。私の推測）
 SHINE_WIDTH = 0.8      # ハイライトの線の太さ（瞳の線の太さの倍。私の推測）
+INSIDE_FINE = 4        # 瞳の中を測るとき、1 画素を割る数。全身の絵の光は 2〜4 画素しかなく、画素のままでは縁が角張る（私の推測）
+SPARK_GAIN = 90        # 小さな光とみる、周りの瞳との明るさの差の下限。にじんだ光は SHINE_LUM まで明るくならない（目 34 個を拡大して決めた）
+SPARK_LEAST = 2.8      # 小さな光の短い方の幅の下限（画素）。2.9 画素以上は輪に見え、2.5 画素以下は中が 1 画素しか空かず、点の汚れに見えた（線画 7 枚を拡大して見た）
+SPARK_ODD, SPARK_EVEN = 3.0, 4.0   # 輪の短い幅がこれより狭いと、置く所しだいで中が埋まる。順に、中心を画素の真ん中・画素の境へ寄せると必ず空く（同じく見た）
+SPARK_MOST = 0.2       # 小さな光の広さの上限（瞳の楕円の広さの倍。私の推測）
+SPARK_SOLID, SPARK_LONG = 0.85, 2.6   # 小さな光の形（くぼみの無さの下限と、縦横の比の上限）。崩れた形は瞳の色の境（同じ目で決めた）
+SPARK_COUNT = 2        # 瞳 1 つに足す小さな光の数の上限（私の推測）
+SPARK_NEXT = 0.7       # 2 つ目の光とみる明るさの差の下限（一番はっきりした光の倍）。弱い照り返しまで輪にすると、瞳孔の横に細かい線が詰まった
+PUPIL_LEAST = 3.0      # 瞳孔の横の半径の下限（画素）。これより小さいと、縁の線と中が見分けられない
+PUPIL_STEP = 8.0       # 瞳孔の縁とみる、外と内の明るさの差の下限（私の推測）
+PUPIL_MOST = 0.44      # 瞳孔の横の半径の上限（瞳の半径の倍）。写真に近い暗い瞳では、瞳のほとんどを囲む丸を瞳孔と読んだ（同じ目で決めた）
+PUPIL_SEEN = 0.8       # 瞳孔の縁の続く割合の下限。横と下は全部続くこと（上は瞳の上の暗い所に溶ける。同じ目で決めた）
+PUPIL_CLEAR = 20.0     # 瞳孔の縁の明るさの差の中央値の下限（同じ目で決めた）
+PUPIL_APART = (0.19, 0.31)   # 左右の瞳の中での瞳孔の位置の差の上限（瞳の半径の倍、横と縦）。両目は同じ向きを見る（私の推測）
+PUPIL_WIDTH = 0.55     # 瞳孔の線の太さ（瞳の線の太さの倍。私の推測）
+FINE_LEAST = 0.8       # 瞳の中の線の太さの下限（画素）。1 画素の線になる（同じく輪を引いて見た）
+SPARK_THIN = 0.25      # 小さな光の線の太さの上限（輪の短い幅の倍）。瞳の線と同じ太さで囲むと中が埋まる（私の推測）
+INSIDE_ROOM = 0.7      # 瞳の中の線と、まぶた・瞳の線の間に残す白い所の下限（画素）。残らない線は引かない（くっついて太い塊になる。私の推測）
 ASPECT = (0.75, 5.0)   # 目の穴の幅÷高さの範囲（私の推測）
 PAIR_DY = 0.7          # 2 つの目の高さの差の上限（目の高さの倍。私の推測）
 PAIR_GAP = (0.5, 4.5)  # 2 つの目の間（中心の横の距離から幅の平均を引いた物）の範囲（幅の平均の倍。私の推測）
@@ -305,7 +323,7 @@ def _find(rgb, labels):
             return None
         eye["fits"] = (not pale) or _edge_fit(rgb, eye) >= PALE_FIT
         out.append(eye)
-    return out
+    return with_inside(rgb, out)
 
 
 def _edge_fit(rgb, eye):
@@ -455,6 +473,158 @@ def _shines(lum, sat, m, origin, iris):
     return out
 
 
+def _inside(rgb, iris):
+    """瞳の周りの明るさを INSIDE_FINE 倍に細かく取り出す。返すのは (明るさ, 横の位置, 縦の位置)。位置は瞳の中心から（画素）"""
+    import numpy as np
+    from scipy import ndimage
+    cx, cy, rx, ry = (float(v) for v in iris)
+    pad = 3
+    x0, y0 = max(0, int(cx - 1.3 * rx) - pad), max(0, int(cy - 1.3 * ry) - pad)
+    lum, _sat = _lum_sat(rgb[y0:int(cy + 1.3 * ry) + pad + 2, x0:int(cx + 1.3 * rx) + pad + 2])
+    ys, xs = np.meshgrid(np.arange(-1.3 * ry, 1.3 * ry, 1 / INSIDE_FINE), np.arange(-1.3 * rx, 1.3 * rx, 1 / INSIDE_FINE), indexing="ij")
+    at = [cy + ys - y0 - 0.5, cx + xs - x0 - 0.5]
+    return np.clip(ndimage.map_coordinates(lum, at, order=3, mode="nearest"), 0, 255), xs, ys
+
+
+def _sparks(rgb, iris):
+    """瞳の中の小さな光の [(縁の輪, 光の形)]。はっきりした順。縁は、光の頂と周りの瞳の明るさの真ん中を通る所にする。
+    全身の絵の光は 2〜4 画素で、周りとにじんで SHINE_LUM まで明るくならず、_shines では 1 つも読めなかった。
+    瞳の下半分の明るい所は映り込みなので、光と数えない"""
+    import numpy as np
+    from scipy import ndimage
+    from skimage import measure
+    cx, cy, rx, ry = (float(v) for v in iris)
+    lum, xs, ys = _inside(rgb, iris)
+    d = np.hypot(xs / rx, ys / ry)
+    top = (lum == ndimage.maximum_filter(lum, size=3 * INSIDE_FINE + 1)) & (d < 0.9) & (ys <= 0)
+    used, out = np.zeros(lum.shape, bool), []
+    for i, j in sorted(zip(*np.nonzero(top)), key=lambda q: -lum[q]):
+        if used[i, j]:
+            continue
+        near = (np.hypot(xs - xs[i, j], ys - ys[i, j]) <= 0.55 * rx) & (d < 0.95)
+        around, peak = float(np.percentile(lum[near], 35)), float(lum[i, j])
+        if peak - around < SPARK_GAIN:
+            continue
+        parts, _n = ndimage.label(lum > (peak + around) / 2)
+        blob = parts == parts[i, j]
+        used |= blob
+        area = float(blob.sum()) / INSIDE_FINE ** 2
+        if d[blob].max() > SHINE_IN or area > SPARK_MOST * math.pi * rx * ry:
+            continue
+        shape = measure.regionprops(blob.astype(np.uint8))[0]
+        if shape.solidity < SPARK_SOLID or shape.axis_major_length > SPARK_LONG * shape.axis_minor_length:
+            continue
+        # 輪は、光と同じ広さ・向き・縦横の比の楕円にする（数画素の光の縁をそのままたどると、角のある形になる）
+        (row, col), turn = shape.centroid, shape.orientation
+        ratio = shape.axis_major_length / shape.axis_minor_length
+        short = math.sqrt(area / math.pi / ratio)
+        long, mx, my = short * ratio, cx + float(xs[0, 0]) + col / INSIDE_FINE, cy + float(ys[0, 0]) + row / INSIDE_FINE
+        if 2 * short < SPARK_LEAST or my > cy:
+            continue
+        pts = [(mx + long * math.cos(t) * math.sin(turn) + short * math.sin(t) * math.cos(turn),
+                my + long * math.cos(t) * math.cos(turn) - short * math.sin(t) * math.sin(turn)) for t in (k * math.tau / 24 for k in range(24))]
+        out.append((peak - around, pts, blob))
+    return [(pts, blob) for gain, pts, blob in out if gain >= SPARK_NEXT * max(q[0] for q in out)]
+
+
+def _pupil_table(rgb, iris, hidden):
+    """瞳孔の大きさ (横の半径, 縦横の比) ごとの、置き場所の並びそれぞれの (点数, 縁の続く割合, 横と下の続く割合, 縁の差の中央値)。
+    hidden は光の形（縁を隠す所なので数えない）。返すのは (横の位置, 縦の位置, 表)。位置と大きさは瞳の半径の倍"""
+    import numpy as np
+    from scipy import ndimage
+    _cx, _cy, rx, ry = (float(v) for v in iris)
+    lum, xs, ys = _inside(rgb, iris)
+    lum = ndimage.gaussian_filter(lum, 0.5 * INSIDE_FINE)
+    hide = ndimage.binary_dilation(hidden, iterations=INSIDE_FINE).astype(np.float32) if hidden.any() else hidden.astype(np.float32)
+    a = np.radians(np.arange(0, 360, 12))
+    ca, sa = np.cos(a), np.sin(a)
+    low = sa > -0.35
+    ux, uy = (v.ravel() for v in np.meshgrid(np.arange(-0.24, 0.25, 0.06), np.arange(-0.36, 0.31, 0.06)))
+    ox, oy = (ux * rx)[:, None], (uy * ry)[:, None]
+    off = max(0.9, 0.1 * rx)
+
+    def at(m, x, y):
+        return ndimage.map_coordinates(m, [(y - ys[0, 0]) * INSIDE_FINE, (x - xs[0, 0]) * INSIDE_FINE], order=1, mode="nearest")
+    table = {}
+    for k in np.arange(0.24, PUPIL_MOST + 0.01, 0.04):
+        if k * rx < PUPIL_LEAST:
+            continue
+        for tall in (1.0, 1.2, 1.4):
+            p, q = k * rx, k * rx * tall
+            if tall > 1.15 * ry / rx + 0.05:
+                continue
+            step = at(lum, ox + (p + off) * ca, oy + (q + off) * sa) - at(lum, ox + (p - off) * ca, oy + (q - off) * sa)
+            free = at(hide, ox + p * ca, oy + q * sa) < 0.3
+            inner = [(at(lum, ox + f * p * ca, oy + f * q * sa), at(hide, ox + f * p * ca, oy + f * q * sa) >= 0.3) for f in (0.0, 0.35, 0.65)]
+            uneven = np.ma.masked_array(np.concatenate([v for v, _ in inner], 1), np.concatenate([m for _, m in inner], 1)).std(1).filled(99.0)
+            count = np.maximum(free.sum(1), 1)
+            sharp = (step > PUPIL_STEP) & free
+            seen = sharp.sum(1) / count
+            under = (sharp & low).sum(1) / np.maximum((free & low).sum(1), 1)
+            clear = np.ma.median(np.ma.masked_array(step, ~free), axis=1).filled(0.0)
+            score = np.where(free, np.clip(step, -10, 40), 0).sum(1) / count + 15 * seen - 0.5 * uneven
+            table[round(float(k), 2), tall] = np.where(count >= 0.6 * len(a), score, -99.0), seen, under, clear
+    return ux, uy, table
+
+
+def _pupils(rgb, irises, hidden):
+    """両目の瞳孔の楕円 [(cx, cy, rx, ry), …]。両目を同じ大きさとして一緒に選び、どちらも縁が読めたときだけ返す。無ければ None。
+    瞳孔は、多くの絵で瞳の上の暗い所に溶けている。片目ずつ選ぶと、暗い所の端や映り込みの間を瞳孔と読んだ"""
+    import numpy as np
+    (ux, uy, one), (_ux, _uy, two) = (_pupil_table(rgb, i, h) for i, h in zip(irises, hidden))
+    apart = (np.abs(ux[:, None] - ux[None]) > PUPIL_APART[0]) | (np.abs(uy[:, None] - uy[None]) > PUPIL_APART[1])
+    best = None
+    for key in one.keys() & two.keys():
+        total = np.where(apart, -999.0, one[key][0][:, None] + two[key][0][None])
+        i, j = np.unravel_index(int(total.argmax()), total.shape)
+        if best is None or (float(total[i, j]), key) > best[:2]:
+            best = float(total[i, j]), key, (int(i), int(j))
+    if best is None:
+        return None
+    _score, (k, tall), places = best
+    out = []
+    for (cx, cy, rx, ry), table, i in zip(irises, (one, two), places):
+        _s, seen, under, clear = (float(v[i]) for v in table[k, tall])
+        if seen < PUPIL_SEEN or under < 1.0 or clear < PUPIL_CLEAR:
+            return None
+        out.append((float(cx + ux[i] * rx), float(cy + uy[i] * ry), float(k * rx), float(k * rx * tall)))
+    return out
+
+
+def with_inside(rgb, eyes):
+    """目の見当（2 つ）に、瞳の中の小さな光の輪（sparks）と瞳孔の縁（pupil_ring）を足して返す。読めない目には足さない。
+    線画の瞳が中の空いた輪になり、元の絵ではっきり見える光と瞳孔が、塗るまで無かった"""
+    import numpy as np
+    if len(eyes) != 2 or any(e["height"] < EYE_DETAIL or min(e["iris"][2:]) < 2 for e in eyes):
+        return eyes
+    out, hidden = [], []
+    for e in eyes:
+        found = _sparks(rgb, e["iris"])
+        hide = np.zeros(_inside(rgb, e["iris"])[0].shape, bool)
+        for _pts, blob in found:
+            hide |= blob
+        hidden.append(hide)
+        old = e.get("shines") or []   # 前から読めている光（_shines）は、前の輪のまま
+        fresh = [pts for pts, _blob in found if not any(_within(ring, *q) for ring in old for q in pts + [_middle(pts)])
+                 and not any(_within(pts, *_middle(ring)) for ring in old)]
+        out.append(dict(e, sparks=fresh[:SPARK_COUNT]))
+    pupils = _pupils(rgb, [e["iris"] for e in eyes], hidden)
+    return out if pupils is None else [dict(e, pupil_ring=p) for e, p in zip(out, pupils)]
+
+
+def _middle(ring):
+    return sum(q[0] for q in ring) / len(ring), sum(q[1] for q in ring) / len(ring)
+
+
+def _within(ring, x, y):
+    """点が閉じた輪の中にあるか"""
+    inside = False
+    for (ax, ay), (bx, by) in zip(ring, ring[1:] + ring[:1]):
+        if (ay > y) != (by > y) and x < ax + (y - ay) * (bx - ax) / (by - ay):
+            inside = not inside
+    return inside
+
+
 def scale(eyes, size_from, size_to):
     """目の見当を、size_from の絵の座標から size_to の絵の座標へ移す（線画の紙が元絵と違う大きさのとき）"""
     import numpy as np
@@ -469,10 +639,12 @@ def scale(eyes, size_from, size_to):
                max(int(math.floor(y0 * sy)) + 1, int(math.ceil(y1 * sy))))
         m = np.asarray(Image.fromarray(e["mask"].astype(np.uint8) * 255).resize((box[2] - box[0], box[3] - box[1]), Image.NEAREST)) > 0
         cx, cy, rx, ry = e["iris"]
-        out.append(dict(e, box=box, mask=m, upper=[(x * sx, y * sy) for x, y in e["upper"]],
+        ring = {} if e.get("pupil_ring") is None else {"pupil_ring": tuple(v * s for v, s in zip(e["pupil_ring"], (sx, sy, sx, sy)))}
+        out.append(dict(e, **ring, box=box, mask=m, upper=[(x * sx, y * sy) for x, y in e["upper"]],
                         lower=[(x * sx, y * sy) for x, y in e["lower"]], iris=(cx * sx, cy * sy, rx * sx, ry * sy),
                         pupil=(e["pupil"][0] * sx, e["pupil"][1] * sy), width=e["width"] * sx, height=e["height"] * sy,
-                        shines=[[(x * sx, y * sy) for x, y in ring] for ring in e.get("shines") or []]))
+                        shines=[[(x * sx, y * sy) for x, y in ring] for ring in e.get("shines") or []],
+                        sparks=[[(x * sx, y * sy) for x, y in ring] for ring in e.get("sparks") or []]))
     return out
 
 
@@ -666,14 +838,66 @@ def iris_path(eye):
     return [(x, y) for x, y, _ in seq] if len(seq) >= 3 else []
 
 
+def pupil_paths(eye, shines=()):
+    """瞳孔の縁の線。閉じた 1 本の輪で、上まぶたと光の輪（shines。実際に引く物）に隠れる所だけは引かない"""
+    if eye.get("pupil_ring") is None:
+        return []
+    cx, cy, rx, ry = eye["pupil_ring"]
+    up = eye["upper"]
+    pts = [(cx + rx * math.cos(k * math.tau / 72), cy + ry * math.sin(k * math.tau / 72)) for k in range(72)]
+    seen = [y > min(up, key=lambda q: abs(q[0] - x))[1] + 0.5 and not any(_within(ring, x, y) for ring in shines) for x, y in pts]
+    if all(seen):
+        return [pts + [pts[0]]]
+    if not any(seen):
+        return []
+    start = next(k for k in range(72) if seen[k] and not seen[k - 1])
+    out, run = [], []
+    for k in range(start, start + 73):
+        if k < start + 72 and seen[k % 72]:
+            run.append(pts[k % 72])
+            continue
+        if len(run) >= 12:   # 隠れた所の間に残る短い切れ端は引かない
+            out.append(run)
+        run = []
+    return out
+
+
+def _clear(eye, pts, width, width_of):
+    """瞳の中の輪（太さ width）と、上まぶた・瞳の線の間に INSIDE_ROOM だけ白い所が残るか"""
+    from atelier.ai import stroke_shapes as sh
+    lid, ring = sh.densify(_smooth_pts(eye["upper"]), 0.5), iris_path(eye)
+    ring = sh.densify(ring, 0.5) if ring else []
+    return all(math.dist(p[:2], q[:2]) >= (width_of(tier) + width) / 2 + INSIDE_ROOM
+               for line, tier in ((lid, "lid"), (ring, "iris")) for q in line for p in pts)
+
+
+def _spark_lines(eyes, width_of):
+    """目ごとの、引ける小さな光の [(輪, 線の太さ)]。片方の目にしか光の輪が無いと目の描き間違いに見えるので、両目にそろうときだけ引く"""
+    out = []
+    for e in eyes:
+        rings = []
+        for spark in e.get("sparks") or []:
+            x, y = _middle(spark)
+            across = 2 * min(math.dist(q, (x, y)) for q in spark)
+            sw = min(width_of("iris") * SHINE_WIDTH, max(FINE_LEAST, SPARK_THIN * across))
+            if across < SPARK_EVEN:   # 数画素の輪は、中心が画素の途中にあると片側の線が太って中が埋まる
+                dx, dy = ((math.floor(v) + 0.5 if across < SPARK_ODD else round(v)) - v for v in (x, y))
+                spark = [(px + dx, py + dy) for px, py in spark]
+            if _clear(e, spark, sw, width_of):
+                rings.append((spark, sw))
+        out.append(rings)
+    return out if all(rings or e.get("shines") for rings, e in zip(out, eyes)) else [[] for _ in eyes]
+
+
 def strokes(eyes, size, tool, *, width_of):
-    """目の線のストローク。順は目ごとに 上まぶた（目頭から目尻へ）→ まつ毛の束（根元から払う）→ 下まぶた（目尻から目頭へ）→ 瞳。
+    """目の線のストローク。順は目ごとに 上まぶた（目頭から目尻へ）→ まつ毛の束（根元から払う）→ 下まぶた（目尻から目頭へ）→ 瞳 → 瞳孔 → 光。
     width_of(tier) は線の太さの段（"lid", "lash", "lower", "iris"）の太さ（画素）を返す"""
     from atelier.ai import stroke_shapes as sh
     w, h = size
     ink = (22, 22, 25)
     out = []
-    for e in eyes:
+    sparks = _spark_lines(eyes, width_of)
+    for e, rings in zip(eyes, sparks):
         upper = _smooth_pts(e["upper"])
         lw = width_of("lid")
         st = sh.stroke(tool, ink, lw, upper, "目・上まぶた", w, h, step=max(0.6, lw * 0.3))
@@ -706,11 +930,20 @@ def strokes(eyes, size, tool, *, width_of):
             pr = _taper(len(st["points"]), rise=0.15, fall=0.15, low=0.45, peak_at=0.5)
             st["points"] = [(x, y, p) for (x, y, _), p in zip(st["points"], pr)]
             out.append(st)
+        for part in pupil_paths(e, (e.get("shines") or []) + [ring for ring, _sw in rings]):
+            sw = max(FINE_LEAST, width_of("iris") * PUPIL_WIDTH)
+            st = sh.stroke(tool, ink, sw, part, "目・瞳孔", w, h, step=max(0.4, sw * 0.3))
+            st["points"] = [(x, y, 0.8) for x, y, _ in st["points"]]
+            out.append(st)
         for shine in e.get("shines") or []:
             # ハイライトは瞳の線のあとに、細い線で輪にして囲む（塗りで白く残す所）。太さは瞳の線より細く、筆圧は一定
             sw = width_of("iris") * SHINE_WIDTH
             loop = _smooth_pts(shine + [shine[0]], 1)
             st = sh.stroke(tool, ink, sw, loop, "目・ハイライト", w, h, step=max(0.4, sw * 0.3))
+            st["points"] = [(x, y, 0.8) for x, y, _ in st["points"]]
+            out.append(st)
+        for spark, sw in rings:
+            st = sh.stroke(tool, ink, sw, spark + [spark[0]], "目・ハイライト", w, h, step=max(0.4, sw * 0.3))
             st["points"] = [(x, y, 0.8) for x, y, _ in st["points"]]
             out.append(st)
     return out

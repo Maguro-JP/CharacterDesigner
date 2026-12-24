@@ -143,11 +143,11 @@ class EyeLineTest(unittest.TestCase):
             self.assertGreater(st["points"][0][2], st["points"][-1][2] + 0.3)
 
     def test_eye_strokes_follow_the_drawing_order(self):
-        """目ごとに 上まぶた → まつ毛 → 下まぶた → 瞳 → ハイライト の順で、なぞった目の道は残さない（輪郭の線は残る）"""
+        """目ごとに 上まぶた → まつ毛 → 下まぶた → 瞳 → 瞳孔 → ハイライト の順で、なぞった目の道は残さない（輪郭の線は残る）"""
         ops = self.lines("gpen")
         names = [st["what"] for st in ops]
         self.assertEqual(names[0], "輪郭")
-        rank = {"目・上まぶた": 0, "目・まつ毛": 1, "目・下まぶた": 2, "目・瞳": 3, "目・ハイライト": 4}
+        rank = {"目・上まぶた": 0, "目・まつ毛": 1, "目・下まぶた": 2, "目・瞳": 3, "目・瞳孔": 4, "目・ハイライト": 5}
         eye_names = [n for n in names if n.startswith("目・")]
         self.assertEqual(len(eye_names), len(names) - 1)
         half = len(eye_names) // 2
@@ -168,6 +168,43 @@ class EyeLineTest(unittest.TestCase):
             for px, py, _ in pts:
                 self.assertLess(abs(math.dist((px, py), (x - 5.5, y - 4.5)) - 3.0), 2.0, (px, py))
             self.assertLess(st["width"], iris[0]["width"] + 1e-6)
+
+    def test_pupil_edge_is_a_thin_closed_line_where_it_was_drawn(self):
+        """元の絵で読める瞳孔（中心 y+2、半径 5）の縁を、瞳の線より細い 1 本の閉じた線で引く。前は瞳の中が空の輪だった"""
+        for tool in ("pen", "gpen"):
+            ops = self.lines(tool)
+            iris = [st for st in ops if st["what"] == "目・瞳"]
+            pupils = [st for st in ops if st["what"] == "目・瞳孔"]
+            self.assertEqual(len(pupils), 2, tool)
+            for st, (x, y) in zip(pupils, EYES):
+                pts = st["points"]
+                self.assertLess(math.dist(pts[0][:2], pts[-1][:2]), 1.5)
+                self.assertTrue(all(abs(math.dist(p[:2], (x, y + 2)) - 5) < 2.0 for p in pts), pts)
+                self.assertLess(st["width"], iris[0]["width"])
+
+    def test_small_blurred_shine_is_an_open_ring(self):
+        """全身の絵の光（直径 3 画素、周りとにじんで白まで明るくならない）も輪で引く。輪の中は、置く所によらず紙の白が残る
+        （前は光を読めず、瞳が空だった）"""
+        from atelier.paint import stroke_render
+        big = 8
+        for shift in (0.0, 0.3, 0.5, 0.8):
+            im = Image.new("RGB", (120 * big, 60 * big), SKIN)
+            d = ImageDraw.Draw(im)
+            centres = [(35 + shift, 30 + shift), (85 + shift, 30 + shift)]
+            for x, y in centres:
+                for r, colour, up in ((9, (60, 45, 70), 0), (1.6, (238, 236, 240), 3)):
+                    d.ellipse([(x - r) * big, (y - up - r) * big, (x + r) * big, (y - up + r) * big], fill=colour)
+            im = im.resize((120, 60), Image.LANCZOS)
+            eyes = [dict(upper=[(x + k, y - 9) for k in range(-12, 13)], lower=[], iris=(x, y, 9.0, 9.0), width=24.0, height=18.0,
+                         sought=True, lashes=[], shines=[]) for x, y in centres]
+            ops = eye_strokes.strokes(eye_strokes.with_inside(np.asarray(im), eyes), im.size, "pen", width_of=lambda tier: 2.0)
+            shines = [st for st in ops if st["what"] == "目・ハイライト"]
+            self.assertEqual(len(shines), 2, shift)
+            paper = np.asarray(stroke_render.render(shines, im.size).convert("L"))
+            for x, y in centres:
+                px, py = int(x), int(y - 3)
+                self.assertGreater(int(paper[py - 1:py + 2, px - 1:px + 2].max()), 240, shift)
+                self.assertLess(int(paper[py - 3:py + 4, px - 3:px + 4].min()), 90, shift)
 
     def test_without_eyes_the_lines_stay_as_before(self):
         before = scene_strokes.ink(self.im, eye_paths(), "gpen", major_count=1)
