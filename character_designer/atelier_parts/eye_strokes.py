@@ -48,6 +48,15 @@ PUPIL_APART = (0.19, 0.31)   # 左右の瞳の中での瞳孔の位置の差の�
 PUPIL_WIDTH = 0.55     # 瞳孔の線の太さ（瞳の線の太さの倍。私の推測）
 FINE_LEAST = 0.8       # 瞳の中の線の太さの下限（画素）。1 画素の線になる（同じく輪を引いて見た）
 SPARK_THIN = 0.25      # 小さな光の線の太さの上限（輪の短い幅の倍）。瞳の線と同じ太さで囲むと中が埋まる（私の推測）
+SHADE_IRIS = (4.5, 12.0)   # 瞳の横の半径がこの範囲（画素）の目は、中の暗い所（瞳孔と、上まぶたの影）を輪にせず塗る。瞳孔の半径は瞳の 1/4〜1/3（私の推測）で、
+                       # 12 より小さい瞳では PUPIL_LEAST を切り、縁と光を線で囲むと中が線で埋まる。
+                       # 4.5 より小さい瞳（3.7 の絵で見た）は、塗ると光が残らず、まぶたの線とつながった塊になる
+SHADE_GAP = 60.0       # 塗る暗い所と、残す明るい所の明るさの中央値の差の下限。これより近い瞳は、一様な色のむらとみて塗らない（私の推測）
+SHADE_SHARE = (0.08, 0.8)   # 塗る暗い所の、瞳の見える所に占める割合の範囲。外れる瞳は中が読めていない（私の推測）
+SHADE_WIDTH = 1.2      # 暗い所を塗る線の太さの上限（画素。私の推測）
+SHADE_SPARK = 50.0     # 暗い所の中の光とみる、周りの瞳との明るさの差の下限。輪で囲むときの SPARK_GAIN より弱い、にじんだ 1 画素の光も抜く（私の推測）
+SHADE_PAIR = 0.7       # 左右の瞳の横の半径の比の下限。これより違う目は、片方の瞳を読み違えている（私の推測）
+SHADE_LIGHT = 3.0      # 暗い所の中に残す光の幅の下限（画素）。元の絵の 1 画素の光は、このくらい空けないと線画で灰色に沈む（私の推測）
 INSIDE_ROOM = 0.7      # 瞳の中の線と、まぶた・瞳の線の間に残す白い所の下限（画素）。残らない線は引かない（くっついて太い塊になる。私の推測）
 ASPECT = (0.75, 5.0)   # 目の穴の幅÷高さの範囲（私の推測）
 PAIR_DY = 0.7          # 2 つの目の高さの差の上限（目の高さの倍。私の推測）
@@ -486,8 +495,9 @@ def _inside(rgb, iris):
     return np.clip(ndimage.map_coordinates(lum, at, order=3, mode="nearest"), 0, 255), xs, ys
 
 
-def _sparks(rgb, iris):
-    """瞳の中の小さな光の [(縁の輪, 光の形)]。はっきりした順。縁は、光の頂と周りの瞳の明るさの真ん中を通る所にする。
+def _sparks(rgb, iris, least=SPARK_LEAST, clear=SPARK_GAIN):
+    """瞳の中の小さな光の [(縁の輪, 光の形)]。はっきりした順。短い方の幅が least（画素）より狭い物と、
+    周りとの明るさの差が clear より小さい物は数えない。縁は、光の頂と周りの瞳の明るさの真ん中を通る所にする。
     全身の絵の光は 2〜4 画素で、周りとにじんで SHINE_LUM まで明るくならず、_shines では 1 つも読めなかった。
     瞳の下半分の明るい所は映り込みなので、光と数えない"""
     import numpy as np
@@ -503,7 +513,7 @@ def _sparks(rgb, iris):
             continue
         near = (np.hypot(xs - xs[i, j], ys - ys[i, j]) <= 0.55 * rx) & (d < 0.95)
         around, peak = float(np.percentile(lum[near], 35)), float(lum[i, j])
-        if peak - around < SPARK_GAIN:
+        if peak - around < clear:
             continue
         parts, _n = ndimage.label(lum > (peak + around) / 2)
         blob = parts == parts[i, j]
@@ -519,12 +529,48 @@ def _sparks(rgb, iris):
         ratio = shape.axis_major_length / shape.axis_minor_length
         short = math.sqrt(area / math.pi / ratio)
         long, mx, my = short * ratio, cx + float(xs[0, 0]) + col / INSIDE_FINE, cy + float(ys[0, 0]) + row / INSIDE_FINE
-        if 2 * short < SPARK_LEAST or my > cy:
+        if 2 * short < least or my > cy:
             continue
         pts = [(mx + long * math.cos(t) * math.sin(turn) + short * math.sin(t) * math.cos(turn),
                 my + long * math.cos(t) * math.cos(turn) - short * math.sin(t) * math.sin(turn)) for t in (k * math.tau / 24 for k in range(24))]
         out.append((peak - around, pts, blob))
     return [(pts, blob) for gain, pts, blob in out if gain >= SPARK_NEXT * max(q[0] for q in out)]
+
+
+def _shade(rgb, eye):
+    """小さな瞳の中の暗い所（瞳孔と、上まぶたの影。小さな絵ではつながっている）の形を、縁の輪（元絵の座標）の並びで返す。
+    輪の中の輪は、光の抜けた所。明るい所と暗い所の差が読めない瞳は []。
+    暗い所は、瞳の見える所の明るさを 2 つに分けて測る。瞳の縁の線は瞳の線と重なるので、細い筋は落とす"""
+    import numpy as np
+    from scipy import ndimage
+    from skimage import filters, measure
+    cx, cy, rx, ry = (float(v) for v in eye["iris"])
+    lum, xs, ys = _inside(rgb, eye["iris"])
+    up = sorted((float(x) - cx, float(y) - cy) for x, y in eye["upper"])
+    room = (np.hypot(xs / rx, ys / ry) < 1.0) & (ys > np.interp(xs, [q[0] for q in up], [q[1] for q in up]))
+    core = room & (np.hypot(xs / rx, ys / ry) < 0.86)   # 瞳の縁の線を数えない所
+    if core.sum() < 9 * INSIDE_FINE ** 2 or np.ptp(lum[core]) < SHADE_GAP:
+        return []
+    level = filters.threshold_otsu(lum[core])
+    dark = lum < level
+    if np.median(lum[core & ~dark]) - np.median(lum[core & dark]) < SHADE_GAP:
+        return []
+    for _pts, blob in _sparks(rgb, eye["iris"], least=0.0, clear=SHADE_SPARK):
+        # 光は、測れた形のまま抜く。1 画素の光は SHADE_LIGHT まで広げる
+        thick = 2 * ndimage.distance_transform_edt(blob).max() / INSIDE_FINE
+        grow = max(0.0, (SHADE_LIGHT - thick) / 2) * INSIDE_FINE
+        dark &= ndimage.distance_transform_edt(~blob) > grow
+    ball = np.hypot(*np.mgrid[-3:4, -3:4]) <= 0.75 * INSIDE_FINE
+    dark = ndimage.binary_opening(dark & room, ball)
+    parts, n = ndimage.label(dark)
+    sizes = ndimage.sum_labels(dark, parts, range(1, n + 1)) / INSIDE_FINE ** 2
+    dark = np.isin(parts, [k for k, size in enumerate(sizes, start=1) if size >= max(4.0, 0.03 * math.pi * rx * ry)])
+    if not SHADE_SHARE[0] <= (dark & core).sum() / core.sum() <= SHADE_SHARE[1]:
+        return []
+    soft = ndimage.gaussian_filter(np.pad(dark.astype(float), 2), 0.35 * INSIDE_FINE)
+    x0, y0 = cx + float(xs[0, 0]), cy + float(ys[0, 0])
+    return [[(x0 + (float(c) - 2) / INSIDE_FINE, y0 + (float(r) - 2) / INSIDE_FINE) for r, c in ring]
+            for ring in measure.find_contours(soft, 0.5) if len(ring) >= 12]
 
 
 def _pupil_table(rgb, iris, hidden):
@@ -609,7 +655,15 @@ def with_inside(rgb, eyes):
                  and not any(_within(pts, *_middle(ring)) for ring in old)]
         out.append(dict(e, sparks=fresh[:SPARK_COUNT]))
     pupils = _pupils(rgb, [e["iris"] for e in eyes], hidden)
-    return out if pupils is None else [dict(e, pupil_ring=p) for e, p in zip(out, pupils)]
+    if pupils is not None:
+        return [dict(e, pupil_ring=p) for e, p in zip(out, pupils)]
+    across = sorted(e["iris"][2] for e in out)
+    if SHADE_IRIS[0] <= across[0] and across[1] < SHADE_IRIS[1] and across[0] >= SHADE_PAIR * across[1]:
+        shades = [_shade(rgb, e) for e in out]
+        if all(shades):   # 片目だけ中が黒いと、もう片方の空の輪が描き落としに見えるので、両目とも読めたときだけ塗る
+            # 光は塗り残しで見えるので、輪では囲まない
+            return [dict(e, shade=rings, sparks=[], shines=[]) for e, rings in zip(out, shades)]
+    return out
 
 
 def _middle(ring):
@@ -644,7 +698,8 @@ def scale(eyes, size_from, size_to):
                         lower=[(x * sx, y * sy) for x, y in e["lower"]], iris=(cx * sx, cy * sy, rx * sx, ry * sy),
                         pupil=(e["pupil"][0] * sx, e["pupil"][1] * sy), width=e["width"] * sx, height=e["height"] * sy,
                         shines=[[(x * sx, y * sy) for x, y in ring] for ring in e.get("shines") or []],
-                        sparks=[[(x * sx, y * sy) for x, y in ring] for ring in e.get("sparks") or []]))
+                        sparks=[[(x * sx, y * sy) for x, y in ring] for ring in e.get("sparks") or []],
+                        shade=[[(x * sx, y * sy) for x, y in ring] for ring in e.get("shade") or []]))
     return out
 
 
@@ -871,6 +926,32 @@ def _clear(eye, pts, width, width_of):
                for line, tier in ((lid, "lid"), (ring, "iris")) for q in line for p in pts)
 
 
+def shade_paths(eye, width):
+    """瞳の中の暗い所（shade）を太さ width の線で塗る道。縁の内側を 1 周し、内へ少しずつ寄せた輪で中まで埋める（光の輪の中は空く）"""
+    import numpy as np
+    from scipy import ndimage
+    from skimage import draw, measure
+    rings = eye.get("shade") or []
+    if not rings:
+        return []
+    fine, pad = 8, 1.0
+    x0, y0 = min(q[0] for r in rings for q in r) - pad, min(q[1] for r in rings for q in r) - pad
+    x1, y1 = max(q[0] for r in rings for q in r) + pad, max(q[1] for r in rings for q in r) + pad
+    shape = (int((y1 - y0) * fine) + 1, int((x1 - x0) * fine) + 1)
+    inside = np.zeros(shape, bool)
+    for r in rings:
+        inside ^= draw.polygon2mask(shape, [((y - y0) * fine, (x - x0) * fine) for x, y in r])
+    deep = ndimage.distance_transform_edt(inside) / fine
+    out, at = [], width / 2
+    while at < deep.max():
+        for ring in measure.find_contours(deep, at):
+            path = [(x0 + float(c) / fine, y0 + float(r) / fine) for r, c in ring[::2]]
+            if len(path) >= 4:
+                out.append(path + [path[0]])
+        at += 0.5 * width   # これより粗いと、塗った所の芯に薄い点が残る
+    return out
+
+
 def _spark_lines(eyes, width_of):
     """目ごとの、引ける小さな光の [(輪, 線の太さ)]。片方の目にしか光の輪が無いと目の描き間違いに見えるので、両目にそろうときだけ引く"""
     out = []
@@ -934,6 +1015,11 @@ def strokes(eyes, size, tool, *, width_of):
             sw = max(FINE_LEAST, width_of("iris") * PUPIL_WIDTH)
             st = sh.stroke(tool, ink, sw, part, "目・瞳孔", w, h, step=max(0.4, sw * 0.3))
             st["points"] = [(x, y, 0.8) for x, y, _ in st["points"]]
+            out.append(st)
+        sw = min(SHADE_WIDTH, width_of("iris"))
+        for part in shade_paths(e, sw):
+            st = sh.stroke(tool, ink, sw, part, "目・瞳孔", w, h, step=max(0.4, sw * 0.3))
+            st["points"] = [(x, y, 1.0) for x, y, _ in st["points"]]
             out.append(st)
         for shine in e.get("shines") or []:
             # ハイライトは瞳の線のあとに、細い線で輪にして囲む（塗りで白く残す所）。太さは瞳の線より細く、筆圧は一定

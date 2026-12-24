@@ -206,6 +206,37 @@ class EyeLineTest(unittest.TestCase):
                 self.assertGreater(int(paper[py - 1:py + 2, px - 1:px + 2].max()), 240, shift)
                 self.assertLess(int(paper[py - 3:py + 4, px - 3:px + 4].min()), 90, shift)
 
+    def test_small_iris_is_filled_where_it_is_dark(self):
+        """全身の絵の瞳（半径 9 画素）は、瞳孔と上まぶたの影を塗り、光と下の明るい所を紙の白で残す。前は中が空の輪だった。
+        中が一様な瞳には、見えない瞳孔を足さない"""
+        from atelier.paint import stroke_render
+        big, centres = 8, [(35.0, 30.0), (85.0, 30.0)]
+
+        def drawn(low, grow=1):
+            im = Image.new("RGB", (120 * big, 60 * big), SKIN)
+            d = ImageDraw.Draw(im)
+            for x, y in centres:
+                d.ellipse([(x - 9) * big, (y - 9) * big, (x + 9) * big, (y + 9) * big], fill=(60, 40, 50))
+                d.chord([(x - 8) * big, (y - 8) * big, (x + 8) * big, (y + 8) * big], 15, 165, fill=low)
+                d.ellipse([(x - 4) * big, (y - 5) * big, (x - 2) * big, (y - 3) * big], fill=(250, 245, 245))
+            im = im.resize((120, 60), Image.LANCZOS)
+            eyes = [dict(box=(int(x) - 12, 21, int(x) + 12, 40), mask=np.ones((19, 24), bool), pupil=(x, y),
+                         upper=[(x + k, y - 9) for k in range(-12, 13)], lower=[], iris=(x, y, 9.0, 9.0), width=24.0, height=18.0,
+                         sought=True, lashes=[], shines=[]) for x, y in centres]
+            size = (120 * grow, 60 * grow)
+            eyes = eye_strokes.scale(eye_strokes.with_inside(np.asarray(im), eyes), im.size, size)
+            return np.asarray(stroke_render.render(eye_strokes.strokes(eyes, size, "pen", width_of=lambda tier: 1.3), size).convert("L"))
+        for grow in (1, 2):
+            paper = drawn((225, 150, 140), grow)
+            for x, y in centres:
+                def at(dx, dy):
+                    return int(paper[int((y + dy) * grow), int((x + dx) * grow)])
+                self.assertLess(max(at(0, 0), at(4, -3), at(2, -5)), 90, grow)
+                self.assertGreater(min(at(-3, -4), at(0, 5)), 200, grow)
+        paper = drawn((62, 42, 52))
+        for x, y in centres:
+            self.assertGreater(int(paper[int(y):int(y) + 5, int(x) - 3:int(x) + 4].min()), 200)
+
     def test_without_eyes_the_lines_stay_as_before(self):
         before = scene_strokes.ink(self.im, eye_paths(), "gpen", major_count=1)
         self.assertEqual(before, scene_strokes.ink(self.im, eye_paths(), "gpen", major_count=1, eyes=None))
