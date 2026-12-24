@@ -227,5 +227,54 @@ class GapJoinedToFinger(unittest.TestCase):
         self.assertIsNone(hands._hue_step(col, self.PALM, 5))
 
 
+class FoldedTowardTheViewer(unittest.TestCase):
+    """手前へ曲げた指は、絵の上では真っすぐで短く見える。握る手・拳を、指の長さや数の崩れと言わないこと、
+    同じ見え方でも立体で伸びている指の外れは、崩れのまま残すことを確かめる"""
+
+    FLAT = np.array([(200, 330), (170, 300), (150, 280), (135, 262), (120, 245)]
+                    + [(x, 230 - n * j / 3) for x, n in ((160, 80), (190, 40), (220, 78), (250, 76)) for j in range(4)], float)
+
+    def check(self, folded):
+        """中指の先が手前に来て半分に縮んで見える手を、入口（hand_check.check）から検品する。立体の点は模型の出し方のまま渡す"""
+        from unittest.mock import patch
+        import hands
+        from PIL import Image
+        from atelier.person import hand_check
+        im = Image.new("RGB", (448, 448), tuple(int(v) for v in SKIN))
+        solid = np.zeros((21, 3))
+        solid[:, :2] = self.FLAT
+        solid[[0, 5, 9, 13, 17], :2] = [(200, 330), (160, 230), (190, 230), (220, 230), (250, 230)]
+        for k in (5, 9, 13, 17):
+            way = np.array([(0, 0, 0), (0, -30, 0), (0, -30, 30), (0, 0, 30)]) if folded else np.array([(0, -n, 0) for n in (0, 13, 26, 40)])
+            if folded or k == 9:
+                solid[k:k + 4] = solid[k] + way
+
+        class Model:
+            def get_output_details(self):
+                return [{"name": "Identity", "index": 0}, {"name": "Identity_3", "index": 1}]
+
+            def get_tensor(self, i):
+                return np.hstack([FoldedTowardTheViewer.FLAT / 2, np.zeros((21, 1))]).reshape(1, 63) if i == 0 else solid.reshape(1, 63)
+
+        same = lambda out, *_a: out  # noqa: E731
+        with patch.dict("os.environ", {"ATELIER_CHECK": ""}), patch.object(hands, "_IT", Model()), patch.object(hands, "_litert"), \
+                patch.object(hand_check, "_hands", return_value=hands), patch.object(hand_check, "ensure_models", return_value=True), \
+                patch.object(hand_check, "find_hands", return_value=["100,150,300,350:0"]), \
+                patch.object(hands, "best_crop", return_value=(im, (0, 0, 448, 448), 0.0)), \
+                patch.object(hands, "landmarks", side_effect=lambda _c: (im.copy(), self.FLAT.copy(), 0.95)), \
+                patch.object(hand_check, "_add_missed_hands"), patch.object(hand_check, "check_feet", return_value=([], [], "")), \
+                patch.object(hand_check, "_add_face", side_effect=same), patch.object(hand_check, "_drop_face_hands", side_effect=same), \
+                patch.object(hand_check, "_drop_non_hands", side_effect=same):
+            return hand_check.check(im, fetch=False)["hands"][0]["bad"]
+
+    def test_fingers_folded_toward_the_viewer_are_not_broken(self):
+        self.assertEqual(self.check(folded=True), [])
+
+    def test_the_same_look_with_straight_fingers_stays_broken(self):
+        bad = " ".join(self.check(folded=False))
+        for word in ("index", "ring", "指を数えられない"):
+            self.assertIn(word, bad)
+
+
 if __name__ == "__main__":
     unittest.main()

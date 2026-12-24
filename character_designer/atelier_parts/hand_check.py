@@ -2,6 +2,7 @@
 
 手の場所を手のひらを探す模型で見つけ、手の関節 21 点を読む模型（どちらも MediaPipe、Apache-2.0）で読み、
 tools/gen/hands.py の measure で、指の長さの釣り合い・指の上の手の色・指の数（手の色の筋で数える）を測る。
+曲げた指・隠れた指を崩れと数えた指摘は、hand_solid.py が奥行きを入れて確かめ直して外す。
 測り方は tools/gen/hands.py の 1 か所だけに置き、ここはアプリと 2 段で描く流れから呼ぶ入口にする。
 模型か部品（ai-edge-litert）が無いときは「読めない」を返し、絵は止めない（検品が無いことを隠さず出す）。
 足の指は tools/gen/feet.py で数え、feet に足ごとの枠と数を入れる。手の模型は足の指を手の指と読むので、足は手とは別の道で数える。
@@ -379,6 +380,7 @@ def check(image, fetch: bool = True, asked: str = "", tags: dict | None = None) 
     """絵（PIL か道）の手を全部測る。bad に崩れの説明を並べる。readable が False なら手を読めなかった。
     顔の検品も通し、顔の崩れは bad の後ろに足し、顔の枠を faces に返す（asked は頼んだタグ。閉じた目を頼んだかを見る）"""
     from PIL import Image
+    from atelier.person import hand_solid
     if os.environ.get("ATELIER_CHECK") == "off":   # 試験で、模型を取りに行かないようにする
         return {"readable": False, "bad": [], "hands": [], "feet": [], "reason": "検品を止めています（ATELIER_CHECK=off）"}
     im = Image.open(image).convert("RGB") if isinstance(image, (str, Path)) else image.convert("RGB")
@@ -397,8 +399,9 @@ def check(image, fetch: bool = True, asked: str = "", tags: dict | None = None) 
     for i, b in enumerate(boxes, 1):
         box, ang = b.split(":")
         x0, y0, x1, y1 = (int(v) for v in box.split(","))
-        # 枠の大きさと向きを少しずつ変えて切り出し、5 通りの読みの多数で決める（1 回の読みは、枠の数画素の違いで揺れた）
-        m, bad = hands.measure_steady(im, (x0, y0, x1, y1), float(ang))
+        # 枠の大きさと向きを少しずつ変えて切り出し、5 通りの読みの多数で決める（1 回の読みは、枠の数画素の違いで揺れた）。
+        # 指摘は奥行きを入れて確かめ直す（握る手・拳・頬に当てた手の、隠れた指や縮んで見える指を崩れと数えない）
+        m, bad = hand_solid.measure(hands, im, (x0, y0, x1, y1), float(ang))
         seen = not any(str(x).startswith("読めない") for x in bad)
         out["hands"].append({"box": [x0, y0, x1, y1], "angle": float(ang), "measure": m, "bad": bad, "seen": seen})
         out["readable"] = out["readable"] or seen
