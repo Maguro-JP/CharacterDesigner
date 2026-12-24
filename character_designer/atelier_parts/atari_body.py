@@ -440,7 +440,7 @@ def _figure(base, frame, add, unread, measured, lw, present=None):
             for joint in chain:
                 c = here[joint][s]
                 if c is None:
-                    if limb == "腕" or not run:   # 肘が無い腕は曲がりが分からないので切る。膝の読めない脚は、腰から足首へ真っ直ぐ結ぶ
+                    if limb == "腕":   # 肘が無い腕は曲がりが分からないので切る。膝の読めない脚は、腰から足首へ真っ直ぐ結ぶ。腰の読めない脚は、すねだけを結ぶ
                         break
                     continue
                 run.append((float(c[0]), float(c[1])))
@@ -545,9 +545,15 @@ SHAPE_FLAT = 6            # 色の段差とみない、隣の画素との差（�
 SHOULDER_ROWS = (0.2, 0.5)     # 人物の形から肩を探す行（顎の下、頭の高さの倍。これより下で広がるのは胸と腕。私の推測）
 SHOULDER_IN = 0.2         # 肩の印を、人物の形の縁からこの頭だけ内側に置く（私の推測）
 EDGE_IN = 0.1             # 腰の印を、人物の形の縁からこの頭だけ内側に置く（私の推測）
-HALF_LEAST = 0.3          # 肩の幅の半分の下限（頭の高さの倍）。これより狭ければ首や髪で切れた形とみて引かない（私の推測）
-HALF_EVEN = 2.0           # 肩の左右の幅の比の上限。片側だけ広い区間は、背景か上げた腕が入っている（私の推測）
+HALF_LEAST = 0.2          # 肩の幅の半分の下限（頭の高さの倍。斜めを向いた体では、頭の真ん中から近い側の肩が短い。これより狭ければ首や髪で切れた形とみて引かない。私の推測）
+HALF_EVEN = 2.2           # 肩の左右の幅の比の上限。片側だけ広い区間は、背景か上げた腕が入っている（私の推測）
+HIP_DOWN = 0.6            # 腰は顎より、頭の高さのこの割合は下にある（頭の合わない骨組みの腰が、顔の高さに来ることがある。私の推測）
+TORSO_LEAST = 0.7         # 肩から腰までの長さの下限（頭の高さの倍）。これより近い腰は、胸や腹の行を腰と読んでいる（私の推測）
 HIP_LEAST = 0.3           # 腰の幅の半分の下限（頭の高さの倍。私の推測）
+SKIN_NEAR = 0.05          # 人物の形からこの頭の内にある肌の塊は、裾や袖口で切れた先の腕と脚とみる（私の推測）
+BONE_LONG = 2.0           # 上腕と前腕の長さの上限（頭の高さの倍。立った人の比は 1.3〜1.5。私の推測）
+BONES_EVEN = 2.5          # 上腕と前腕の長さの比の上限（脚は、腰の高さが背の比のことがあるので比べない。私の推測）
+SAME_NECK = 0.25          # 2 つの骨組みが同じ首に載っているとみる、頭の真ん中と顎のずれ（頭の高さの倍。私の推測）
 HELD_SHARE = 0.8          # 腕と脚の線は、この割合が人物の形の上に乗る物だけを引く（私の推測）
 HEAD_TALL = 1.3           # 髪を含む頭の高さは、髪を含む幅のこの倍まで（手本の 9 体で 1.0〜1.25 倍。私の推測）
 CROWN_LEAST = 0.3         # 載っている塊を顔に取るのは、一番大きな肌の塊のこの倍以上のときだけ（私の推測）
@@ -2451,7 +2457,8 @@ def _joined_behind(base, mask, box) -> bool:
 
 def _candidates(base, mf):
     """顔を確かめる前の候補 (骨組みの一覧, 頭の枠の一覧)。骨組みは、見当の点から測った mf と、背景のある絵の主役の形だけから測った物。
-    頭の枠は、その頭と、顔の肌から測った頭（主役の形が絵の縁まで広がって骨組みを測れない絵でも、顔の肌は読める）"""
+    頭の枠は、その頭と、顔の肌から測った頭（主役の形が絵の縁まで広がって骨組みを測れない絵でも、顔の肌は読める）。
+    最後の骨組みは、紙の色の広がりから取った形から測った物（_by_paper。取れる絵だけ。頭の枠には足さない）"""
     from atelier.person import body_frame, figure_guess
     w, h = base.size
     out, heads = ([], []) if mf is None else ([mf], [mf["head_box"]])
@@ -2465,7 +2472,18 @@ def _candidates(base, mf):
         if by_skin is not None:
             (x0, _, x1, chin), top, _ = by_skin
             heads.append((x0, top, x1, chin))
-    return out, heads
+    paper = _by_paper(base)
+    return out + ([] if paper is None else [paper]), heads
+
+
+def _by_paper(base):
+    """紙の色の広がりから主役の形を取れる絵（濃淡のある無地に近い壁）の、その形から測った骨組み。取れなければ None。
+    見当の点を置いた絵では、点の範囲で取った形（local_mask）に替わり、背景を含まないこちらの形が捨てられていた"""
+    from atelier.person import body_frame
+    mask = body_frame.measure(base, {}).get("subject")
+    if mask is None or not body_frame.mask_reliable(mask):
+        return None
+    return mask_frame(base, {"kind": "figure", "mask": mask, "measured": {"points": "guess"}})
 
 
 def _face_of_eyes(eyes):
@@ -2508,8 +2526,8 @@ def person_shape(base, head):
     return np.asarray(Image.fromarray(shape).resize((w, h), Image.NEAREST), bool)
 
 
-def _shoulders_of(shape, mf):
-    """人物の形 shape から測った肩の印。骨組み mf の肩を形の縁の内側まで寄せて、釣り合えば使う。だめなら、顎の下 SHOULDER_ROWS 頭の間で、
+def _shoulders_of(shape, mf, again=True):
+    """人物の形 shape から測った肩の印。骨組み mf の肩を形の縁の内側まで寄せて、釣り合えば使う。だめなら（again のとき）、顎の下 SHOULDER_ROWS 頭の間で、
     頭の真ん中を含む区間の幅が mask_frame と同じ肩の幅に初めて届き、左右の釣り合う行に、縁の少し内側に置く。
     区間が胴より広い（まだ背景が入っている）か、片側が首ほどしか無ければ測らない"""
     x0, t, x1, chin = mf["head_box"]
@@ -2524,58 +2542,125 @@ def _shoulders_of(shape, mf):
     if right is not None and left is not None:
         run = next((r for y, r in rows if y >= (right[1] + left[1]) / 2), None)
         if run is not None:
-            a, b = max(right[0], run[0] + EDGE_IN * H), min(left[0], run[1] - EDGE_IN * H)
-            if min(cx - a, b - cx) >= HALF_LEAST * H and max(cx - a, b - cx) <= HALF_EVEN * min(cx - a, b - cx):
+            a, b, mid = max(right[0], run[0] + EDGE_IN * H), min(left[0], run[1] - EDGE_IN * H), (x0 + x1) / 2
+            if min(mid - a, b - mid) >= HALF_LEAST * H and max(mid - a, b - mid) <= HALF_EVEN * min(mid - a, b - mid):
                 return {"右": (float(a), float(right[1])), "左": (float(b), float(left[1]))}
     need = max(0.9 * H, min(SHOULDER_SHARE * widest, SHOULDER_WIDE * H))
-    for y, run in rows:
+    for y, run in rows if again else ():
         half = {s: min(d - SHOULDER_IN * H, 1.1 * H) for s, d in (("右", cx - run[0]), ("左", run[1] - cx))}
         if run[1] - run[0] >= need and min(half.values()) >= max(HALF_LEAST * H, max(half.values()) / HALF_EVEN):
             return {"右": (cx - half["右"], y + 0.15 * H), "左": (cx + half["左"], y + 0.15 * H)}
     return none
 
 
-def _only_on(shape, mf):
-    """骨組み mf のうち、人物の形 shape の上にある物だけを残す。肩は形から測り直し、腰は形の縁の内側まで寄せる"""
+def _own_limbs(base, shape, H):
+    """人物の形 shape に、裾や袖口で切れた先の肌（腕、脚、手）を足した形。肌と同じ色の壁や砂を入れないように、横の並びが
+    脚の幅（LEG_RUN の上限）より広い行の肌は数えず、絵の上と左右の縁に届く塊も除き、shape のすぐ近くから続く塊だけを足す"""
+    import numpy as np
+    from scipy import ndimage
+    from atelier.person import figure_guess
+    skin = ndimage.binary_opening(figure_guess.skin(base), iterations=1)
+    narrow = np.zeros_like(skin)
+    for y in range(skin.shape[0]):
+        for x0, x1 in _runs(skin[y]):
+            if x1 - x0 <= LEG_RUN[1] * H:
+                narrow[y, x0:x1] = True
+    lab, _n = ndimage.label(narrow)
+    gap = max(1, round(SKIN_NEAR * H))
+    near = ndimage.binary_dilation(shape, iterations=gap)
+    behind = set(np.unique(np.concatenate([lab[0], lab[:, 0], lab[:, -1]])))
+    own = shape | np.isin(lab, sorted(set(np.unique(lab[near])) - behind - {0}))
+    return own | ndimage.binary_closing(own, iterations=gap)   # 裾の影や線で空いた、形と肌の間をつなぐ
+
+
+def _only_on(base, shape, mf, more=()):
+    """骨組み mf のうち、人物の形 shape の上にある物だけを残す。肩は形から測り直し、腰は形の縁の内側まで寄せる。
+    腕と脚は、形から裾や袖口で切れた先の肌（_own_limbs）の上にあってもよい。mf に無いか捨てた物は、同じ首に載っている
+    別の骨組み more から、同じ確かめを通る物だけを取る"""
     import numpy as np
     h, w = shape.shape
-    H = mf["head_box"][3] - mf["head_box"][1]
+    x0, t, x1, chin = mf["head_box"]
+    H = chin - t
+    own = _own_limbs(base, shape, H)
     none = {"右": None, "左": None}
+    more = [c for c in more if c is not None and abs((c["head_box"][0] + c["head_box"][2]) / 2 - (x0 + x1) / 2) <= SAME_NECK * H
+            and abs(c["head_box"][3] - chin) <= SAME_NECK * H and _head_fits(c["head_box"], None)]
 
-    def inside(p):
-        return p is not None and 0 <= int(p[0]) < w and 0 <= int(p[1]) < h and bool(shape[int(p[1]), int(p[0])])
+    def inside(p, where):
+        return p is not None and 0 <= int(p[0]) < w and 0 <= int(p[1]) < h and bool(where[int(p[1]), int(p[0])])
 
     def held(a, b):
         at = np.linspace(a, b, max(2, int(math.dist(a, b))))
-        return sum(inside(p) for p in at) >= HELD_SHARE * len(at)
-    out = {**mf, "shoulders": _shoulders_of(shape, mf), "hips": dict(none)}
-    line = mf.get("center_line") or []
-    kept = []
-    for p in line:
-        if not inside(p):
-            break
-        kept.append(p)
-    out["center_line"] = kept if len(kept) >= 2 else None
-    if line and inside(line[-1]) and all(mf["hips"].values()):
-        mid, y = line[-1][0], mf["hips"]["右"][1]
-        run = _run_at(shape[int(y)], int(mid)) if inside((mid, y)) else None   # 腰が絵の外に切れた絵では測らない
-        if run is not None:
-            right, left = max(mf["hips"]["右"][0], run[0] + EDGE_IN * H), min(mf["hips"]["左"][0], run[1] - EDGE_IN * H)
-            if min(mid - right, left - mid) >= HIP_LEAST * H:
-                out["hips"] = {"右": (float(right), float(y)), "左": (float(left), float(y))}
+        return sum(inside(p, own) for p in at) >= HELD_SHARE * len(at)
+
+    def onto(p):
+        """関節の印 p。形のすぐ外なら、同じ高さの一番近い形の縁の内側へ寄せる（_shoulders_of と腰の線と同じ）。遠ければそのまま（骨が形の上に乗るかは held で見る）"""
+        if p is None or inside(p, own):
+            return p
+        for d in range(1, int(EDGE_IN * H) + 1):
+            for x in (p[0] - d, p[0] + d):
+                if inside((x, p[1]), own):
+                    return (float(x + math.copysign(EDGE_IN * H, x - p[0])), float(p[1]))
+        return p
+
+    def limb(c, root, joints, s):
+        """骨組み c の腕か脚 1 本の (残せる関節（付け根に近い順）, 付け根の印)"""
+        at, kept, hip = out[root][s], [], out[root][s]
+        if root == "hips" and at is None and c is not mf:
+            return [], None
+        if root == "hips" and at is None:   # 腰が測れない脚は、頭の合った骨組みの膝から足首までが形の上に乗るときだけ、すねを残す
+            knee, ankle = c["knees"][s], c["ankles"][s]
+            down = knee is not None and ankle is not None and ankle[1] - knee[1] >= KNEE_DOWN * H
+            return ([knee, ankle] if down and inside(knee, own) and inside(ankle, own) and held(knee[:2], ankle[:2]) else []), None
+        for j in joints:
+            p = onto(c[j][s])
+            if j == "knees" and at is not None and p is not None and (p[0] - at[0]) * (-1 if s == "右" else 1) < 0 and not held(at[:2], p[:2]):
+                at = (p[0], at[1])   # 上着の裾まで腰に入った行は、腰の印が脚の外に出る。脚の真上へ寄せて確かめる
+            if at is None or p is None or not held(at[:2], p[:2]) or (j == "knees" and p[1] - at[1] < KNEE_DOWN * H) \
+                    or (j == "ankles" and p[1] < out[root][s][1]):
+                break
+            outward = j != "elbows" or (p[0] - at[0]) * (-1 if s == "右" else 1) >= -EDGE_IN * H   # 肩より胴の側にある肘は、胸や服の縁を腕とたどった物
+            long = math.dist(at[:2], p[:2])
+            if not outward or (root == "shoulders" and long > BONE_LONG * H) or (j == "wrists" and max(long, kept[-1][1]) > BONES_EVEN * min(long, kept[-1][1])):
+                break
+            kept.append((p, long))
+            hip = at if j == "knees" else hip
+            at = p
+        return [p for p, _ in kept], hip
+    out = {**mf, "shoulders": dict(none), "hips": dict(none), "center_line": None}
+    for c in (mf, *more):   # 骨組みの肩は、その骨組みの頭の真ん中から釣り合いを見る（髪や帽子の入った頭は、真ん中が首からずれる）
+        if out["shoulders"]["右"] is None:
+            got = _shoulders_of(shape, c, False)
+            if got["右"] is None or min((x0 + x1) / 2 - got["右"][0], got["左"][0] - (x0 + x1) / 2) >= EDGE_IN * H:   # 確かめた頭が肩の間に載らない骨組みは、髪の下の首を肩と読んでいる
+                out["shoulders"] = got
+    if out["shoulders"]["右"] is None:
+        out["shoulders"] = _shoulders_of(shape, mf)
+    for c in (mf, *more):
+        line = c.get("center_line") or []
+        kept = []
+        for p in line:
+            if not inside(p, own):
+                break
+            kept.append(p)
+        if out["center_line"] is None and len(kept) >= 2:
+            out["center_line"] = kept
+        if out["hips"]["右"] is None and line and len(kept) == len(line) and all(c["hips"].values()) \
+                and c["hips"]["右"][1] - chin >= HIP_DOWN * H \
+                and (out["shoulders"]["右"] is None or c["hips"]["右"][1] - out["shoulders"]["右"][1] >= TORSO_LEAST * H):
+            mid, y = line[-1][0], c["hips"]["右"][1]
+            on = shape if inside((mid, y), shape) else own   # 切れる前の形で測れる行は、腰に添えた手や前腕を幅に入れない
+            run = _run_at(on[int(y)], int(mid)) if inside((mid, y), on) else None   # 腰が絵の外に切れた絵では測らない
+            if run is not None:
+                right, left = max(c["hips"]["右"][0], run[0] + EDGE_IN * H), min(c["hips"]["左"][0], run[1] - EDGE_IN * H)
+                if min(mid - right, left - mid) >= HIP_LEAST * H:
+                    out["hips"] = {"右": (float(right), float(y)), "左": (float(left), float(y))}
     for root, joints in (("shoulders", ("elbows", "wrists")), ("hips", ("knees", "ankles"))):
         for j in joints:
-            out[j] = dict(mf[j])
+            out[j] = dict(none)
         for s in ("右", "左"):
-            last = out[root][s]
-            for j in joints:
-                p = out[j][s]
-                outward = root != "shoulders" or j != "elbows" or last is None or p is None \
-                    or (p[0] - last[0]) * (-1 if s == "右" else 1) >= -EDGE_IN * H   # 肩より胴の側にある肘は、胸や服の縁を腕とたどった物
-                if last is None or p is None or not outward or not held(last[:2], p[:2]):
-                    last = out[j][s] = None
-                else:
-                    last = p
+            best, out[root][s] = max((limb(c, root, joints, s) for c in (mf, *more)), key=lambda got: len(got[0]))   # 同じ長さなら先の骨組み
+            for j, p in zip(joints, best):
+                out[j][s] = p
     return out
 
 
@@ -2600,7 +2685,7 @@ def _on_person(base, frame, mf):
         if not _joined_behind(base, mask, mf["head_box"]):
             return (_legs_down(mf) if unsure else mf), ""   # 目印の形で顔を確かめられない絵は、脚も背景をたどりやすい
         if face is not None:   # 頭は合っているので、時間の掛かる候補の測り直しは要らない
-            return _only_on(person_shape(base, mf["head_box"]), mf), part
+            return _only_on(base, person_shape(base, mf["head_box"]), mf, (_by_paper(base),)), part
     others, heads = _candidates(base, mf)
 
     def told(found):
@@ -2626,7 +2711,7 @@ def _on_person(base, frame, mf):
     faces = [(_face_of_eyes(e), math.dist(*e)) for box in heads for e in figure_guess.eyes_in(base, box)]
     boxes = [f for f, _ in faces]
     apart = [f for i, f in enumerate(boxes) if all(math.dist(f[:2], e[:2]) > 0.25 * (f[2] - f[0]) for e in boxes[:i])]   # 同じ所の顔から 2 度測らない
-    found = _around_face(base, mf, others, heads, faces, [(f[0], f[1] - 0.35 * (f[3] - f[1]), f[2], f[3]) for f in apart[:EYES_TRIES]])
+    found = _around_face(base, mf, others, heads, faces, [(f[0], f[1] - 0.35 * (f[3] - f[1]), f[2], f[3]) for f in apart[:EYES_TRIES]], sure is not None)
     if found is not None:
         return told(found)
     return None, why or "主役の形から測った頭が、顔の位置に合いません"
@@ -2652,13 +2737,14 @@ def _legs_down(mf):
     return out
 
 
-def _around_face(base, mf, others, heads, faces, seeds):
+def _around_face(base, mf, others, heads, faces, seeds, trim=False):
     """顔 faces（(枠, 目の間の長さか None) の確かな順）に合う骨組み。骨組み mf の頭が一番確かな顔に合えば mf を、合わなければ頭の見当 seeds から人物の形を
     分け直して測った頭と肩を、人物の形の上にある線だけにして返す（こちらの頭は、faces のどれかに合えばよい）。それも合わなければ
-    ほかの候補 others を同じように見て、無ければ None。目に似た対はほかにもあるので、顔だけでは引かず、形から別に測った頭と合うことを求める"""
+    ほかの候補 others を同じように見て、無ければ None。trim（肌を背景と分けて読めた絵）なら、枠を人物の形へ詰めても見る。
+    肌が背景とつながる絵では、棚の瓶の対も目と肌に見えるので詰めない。目に似た対はほかにもあるので、顔だけでは引かず、形から別に測った頭と合うことを求める"""
     def as_is(mfs):
         fit = next((c for c in mfs if faces and _fits_eyes(c["head_box"], *faces[0])), None)
-        return None if fit is None else _only_on(person_shape(base, fit["head_box"]), fit)
+        return None if fit is None else _only_on(base, person_shape(base, fit["head_box"]), fit, [c for c in (mf, *others) if c is not fit])
     found = as_is([] if mf is None else [mf])
     if found is not None:
         return found
@@ -2671,9 +2757,40 @@ def _around_face(base, mf, others, heads, faces, seeds):
         shape = person_shape(base, seed)
         again = mask_frame(_on_white(base, shape), {"kind": "figure", "mask": shape, "measured": {"points": "guess"}})
         if again is not None and any(_fits_eyes(again["head_box"], f, d) for f, d in held):
-            # 分け直した形は裾や袖口で切れるので、腰から下と腕はこの形から測らない
-            return {**_only_on(shape, again), **{k: {"右": None, "左": None} for k in ("hips", "elbows", "wrists", "knees", "ankles")}}
-    return as_is(others)   # 背景の混ざった形から測った頭は広くなりやすいので、最後に見る
+            # 分け直した形は裾や袖口で切れるので、腰から下と腕はこの形から測らず、切れる前の形から測った骨組みの物を確かめて使う
+            return _only_on(base, shape, {**again, **{k: {"右": None, "左": None} for k in ("hips", "elbows", "wrists", "knees", "ankles")}}, (mf, *others))
+    found = as_is(others)   # 背景の混ざった形から測った頭は広くなりやすいので、最後に見る
+    if found is not None:
+        return found
+    # 頭の横や上の背景が枠に入っただけの骨組みは、枠を人物の形の縁まで詰めれば顔に合う
+    for seed in seeds if trim else ():
+        f, d = min(faces, key=lambda got: math.dist(got[0][2:], seed[2:]))   # この頭の見当の元の顔
+        if d is None:
+            continue
+        shape = person_shape(base, seed)
+        for c in (mf, *others):
+            head = None if c is None else _head_within(shape, c["head_box"], f)
+            if head is not None and _fits_eyes(head, f, d):
+                return _only_on(base, shape, {**c, "head_box": head, "head_w": head[2] - head[0], "head_h": head[3] - head[1]}, [o for o in (mf, *others) if o is not c])
+    return None
+
+
+def _head_within(shape, box, face):
+    """頭の枠 box を、人物の形 shape の、頭のてっぺんから目の下までの行の幅へ詰めた枠（広げはしない）。顔 face の列に形が無ければ None"""
+    import numpy as np
+    x0, t, x1, chin = box
+    mid, low = (face[0] + face[2]) / 2, (face[1] + face[3]) / 2
+    h, w = shape.shape
+    if not (0 <= mid < w and 0 <= low < h):
+        return None
+    rows = np.nonzero(shape[int(max(0, t)):int(low) + 1, int(mid)])[0]
+    if not len(rows):
+        return None
+    top = float(max(t, int(max(0, t)) + rows[0]))
+    runs = [r for r in (_run_at(shape[y], int(mid)) for y in range(int((top + low) / 2), int(low) + 1)) if r is not None]   # 頭の丸の一番広い所
+    if not runs:
+        return None
+    return (max(x0, float(np.median([r[0] for r in runs]))), top, min(x1, float(np.median([r[1] for r in runs]))), chin)
 
 
 def _fits_eyes(head, face, apart) -> bool:
