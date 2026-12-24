@@ -258,3 +258,4 @@
 - 2026-11-01: 設定画集は頁で役割を分ける。01 扉（一枚絵、見る人向け）、02 デザインの作り（全身の正面と頭・胸・腰・足の拡大を引き出し線と注釈で、描く人向け）、03 四面図と色、04 表情と線画。読む人は全員を想定し、作りの頁を中心に置く（触る場所: tools/gen/sheetbook.py）
 - 2026-12-24: 人物を描く部品と人物の検品（16 個）を AtelIer からここへ移し、`character_designer/atelier_parts/` に置く。AtelIer は起動のときにこの置き場を読む。理由は、何でも描く AtelIer を人物に特化させず、人物は人物に合った試験で育てるため。AtelIer に人物の基本の部品を残す案は、同じ部品が 2 か所に分かれて直し漏れが出るので選ばなかった（触る場所: character_designer/atelier_parts/__init__.py の API・REVISION・NEEDS、AtelIer の atelier/specialties.py）
 - 2026-12-24: 動物・人でない生き物の描き方と検品もここで作る。骨組みは人物と別に持つ。人の関節の決まりを当てると、正しい生き物の形を崩れと数えるため（触る場所: character_designer/atelier_parts/。部品はまだ無い）
+- 2026-12-24: 描き直した手は、元の手と見比べた判定（`hand_judge.py`）でも選ぶ。点の差が見本で間違えなかった幅を超えたときだけ答え、1 枚の手の合否には使わない | 指の点の測りは自然な手も崩れと読み、良い描き直しを捨てた。見た目の判定も 1 枚では間違いが多い | `character_designer/atelier_parts/hand_judge.py`、`docs/knowledge/accuracy.md`
