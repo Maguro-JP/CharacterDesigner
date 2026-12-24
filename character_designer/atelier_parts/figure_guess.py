@@ -34,6 +34,13 @@ FORE_HAND = 1.1    # 手の先が見えるときに延ばす長さ（頭の高�
 TIP_LOW = 0.5      # 下ろした手の先の一番低い所（腰から膝までの長さの倍。腿の真ん中。私の推測）
 HAND_LONG = 0.5    # 紙のすき間が消えたあと腕の先として延ばす長さ（頭の高さの倍。手の長さ。私の推測）
 SKIN_LEAST = 0.0015    # 顔とみる肌の塊の、絵に対する最小の広さ
+FACE_WIDE = (0.6, 1.6)    # 背景のある絵で、目の対を探す顔の肌の幅 ÷ 高さ（私の推測）
+FACE_FILL = 0.4           # 顔の枠の中の肌の割合の下限（目・前髪・影で欠ける分を引いた値。棚の縁や窓枠の肌色は細い。私の推測）
+EYE_DARK = 50             # 目とみる、顔の肌の明るさの中央値より暗い差（私の推測）
+EYE_ROWS = (0.05, 0.6)    # 目の高さ（顔の肌の上の端 0、顎 1）。指のすき間や首の影は顔の下の方に来る（背景のある絵 60 枚で決めた）
+EYE_APART = (0.2, 0.75)   # 左右の目の間（顔の肌の幅の倍。私の推測）
+HAIR_SHARE = 0.75         # 顔の上と左右の帯のうち、肌でない画素がこれより多ければ、髪か帽子が囲んでいるとみる（私の推測）
+HAIR_DARK = 60            # 目の読めない顔で、囲む髪が顔の肌より暗い差の下限（私の推測）
 HEAD_PER_FACE = (1.05, 1.5)   # 頭の高さ（髪を含む）は顔の肌の高さのこの範囲（前髪で顔の上が隠れる分。私の推測）
 
 
@@ -201,7 +208,12 @@ def face(image, mask=None):
     big = max(sizes[k_] for k_ in cands)
     cands = [k_ for k_ in cands if sizes[k_] >= 0.25 * big]   # 小さな肌色の物（ゴーグルの縁、指先）を顔にしない
     k = min(cands, key=lambda k_: boxes[k_][0].start)
-    comp = lab == (k + 1)
+    got = _jaw(lab == (k + 1))
+    return None if got is None else _with_crown(got, mask, w) + (top_y,)
+
+
+def _jaw(comp):
+    """肌の塊から顔の枠 (x0, y0, x1, 顎)。首と胸の肌がつながっていれば、幅が一度細くなる所（首）を顎とする。読めなければ None"""
     ys = np.nonzero(comp.any(axis=1))[0]
     y0 = int(ys[0])
     widths = np.array([comp[y].sum() for y in range(y0, int(ys[-1]) + 1)], float)
@@ -217,10 +229,15 @@ def face(image, mask=None):
         chin = start + int(np.argmin(widths[start:stop]))
     cols = np.nonzero(comp[y0:y0 + chin + 1].any(axis=0))[0]
     x0, x1 = int(cols[0]), int(cols[-1]) + 1
-    chin_y = y0 + chin
-    fh = chin_y - y0
-    if fh < 4 or x1 - x0 < 4:
+    if chin < 4 or x1 - x0 < 4:
         return None
+    return x0, y0, x1, y0 + chin
+
+
+def _with_crown(box, mask, w):
+    """顔の枠と、頭のてっぺんの高さ（顔の真ん中の列の、主役の形の一番上）"""
+    x0, y0, x1, chin_y = box
+    fh = chin_y - y0
     cx = (x0 + x1) / 2
     top = y0 - 0.35 * fh
     if mask is not None:
@@ -230,7 +247,96 @@ def face(image, mask=None):
             top = float(hair[0])
     H = chin_y - top
     H = min(max(H, HEAD_PER_FACE[0] * fh), HEAD_PER_FACE[1] * fh)
-    return (x0, y0, x1, chin_y), chin_y - H, top_y
+    return box, chin_y - H
+
+
+def _eye_pair(f, lum) -> bool:
+    """顔の肌 f（顔の枠の中の真偽）の左右の端の内側に、目とみる暗い所が 2 つ、同じ高さに並んでいるか"""
+    from scipy import ndimage
+    fh, fw = f.shape
+    inside = np.maximum.accumulate(f, axis=1) & np.maximum.accumulate(f[:, ::-1], axis=1)[:, ::-1]
+    lab, n = ndimage.label(inside & ~f & (lum < np.median(lum[f]) - EYE_DARK))
+    spots = []
+    for k, sl in enumerate(ndimage.find_objects(lab), 1):
+        ys, xs = np.nonzero(lab[sl] == k)
+        if len(ys) < max(3, 0.004 * fh * fw) or sl[1].stop - sl[1].start >= 0.5 * fw:
+            continue
+        x, y = (sl[1].start + xs.mean()) / fw, (sl[0].start + ys.mean()) / fh
+        if EYE_ROWS[0] <= y <= EYE_ROWS[1]:
+            spots.append((x, y, len(ys)))
+    return any(EYE_APART[0] <= b[0] - a[0] <= EYE_APART[1] and abs(a[1] - b[1]) <= 0.2 and 0.3 <= (a[0] + b[0]) / 2 <= 0.7
+               and min(a[2], b[2]) >= 0.25 * max(a[2], b[2]) for a in spots for b in spots)
+
+
+def _hair_around(px, sk, box):
+    """顔の枠の上・左・右の帯の、肌でない画素の色の中央値。(3 つの色, 上の色と近い側の数)。肌の多い帯の色は None"""
+    h, w = sk.shape
+    x0, y0, x1, chin = box
+    fw, fh = x1 - x0, chin - y0
+    d = max(2, int(0.2 * fw))
+    out = []
+    for ya, yb, xa, xb in ((y0 - d, y0, x0 + fw // 4, x1 - fw // 4), (y0, y0 + fh // 2, x0 - d, x0), (y0, y0 + fh // 2, x1, x1 + d)):
+        ya, yb, xa, xb = max(0, ya), min(h, yb), max(0, xa), min(w, xb)
+        free = ~sk[ya:yb, xa:xb]
+        out.append(np.median(px[ya:yb, xa:xb][free], axis=0) if free.size and free.mean() >= HAIR_SHARE else None)
+    top = out[0]
+    return out, 0 if top is None else sum(c is not None and float(np.abs(c - top).max()) <= HAIR_COLOR for c in out[1:])
+
+
+def on_paper(image) -> bool:
+    """背景が無地で、紙との差から主役の形を取れる絵か"""
+    from atelier.ai import phase_tools as pt
+    from atelier.ai.subject_shape import mask_reliable
+    return mask_reliable(pt.subject_mask(image.convert("RGB")))
+
+
+def sure_face(image, mask=None):
+    """背景のある絵の、人物の顔と確かめられた肌の塊。返すのは (face と同じ形の答え, "") か (None, 確かめられなかった訳)。
+    壁・灯り・看板・手も肌と同じ色なので、一番上の大きな塊（face）を顔とみると、骨組みを背景の上に引いた。顔とみるのは
+    絵の上と左右の縁（背景）につながっていない塊で、次のどちらかの物だけ:
+    - 目の対（同じ高さに並んだ 2 つの暗い所）があり、上と少なくとも片側を同じ色（髪か帽子）が囲む。いくつもあれば一番広い塊
+    - 目は読めないが、face の選んだ塊の上と両側を、背景と違う暗い同じ色（髪）が囲む（前髪や影で目が肌と分かれない顔）"""
+    from scipy import ndimage
+    image = image.convert("RGB")
+    w, h = image.size
+    px = np.asarray(image, float)
+    lum = px @ np.array([0.299, 0.587, 0.114])
+    sk = ndimage.binary_opening(skin(image), iterations=1)
+    lab, n = ndimage.label(sk)
+    sizes = ndimage.sum(sk, lab, range(1, n + 1)) if n else []
+    best = None
+    for k, sl in enumerate(ndimage.find_objects(lab), 1):
+        if sizes[k - 1] < SKIN_LEAST * w * h or sl[0].start <= 1 or sl[1].start <= 1 or sl[1].stop >= w - 1:
+            continue
+        blob = lab[sl] == k
+        got = _jaw(blob)
+        if got is None:
+            continue
+        x0, _, x1, fh = got
+        f = blob[:fh + 1, x0:x1]
+        box = (sl[1].start + x0, sl[0].start, sl[1].start + x1, sl[0].start + fh)
+        if min(f.shape) < 8 or not FACE_WIDE[0] <= (x1 - x0) / fh <= FACE_WIDE[1] or f.mean() < FACE_FILL:
+            continue
+        if (best is None or f.sum() > best[0]) and _eye_pair(f, lum[box[1]:box[3] + 1, box[0]:box[2]]) and _hair_around(px, sk, box)[1]:
+            best = (f.sum(), box)
+    if best is not None:
+        return _with_crown(best[1], mask, w) + (None,), ""
+    got = face(image, mask)
+    if got is None:
+        return None, "顔の肌が見つかりません"
+    x0, y0, x1, chin = box = got[0]
+    if y0 <= 1:
+        return None, "顔の肌とみた塊が、絵の縁の背景につながっています"
+    around, alike = _hair_around(px, sk, box)
+    if alike == 2 and FACE_WIDE[0] <= (x1 - x0) / max(1, chin - y0) <= FACE_WIDE[1]:
+        row = px[y0:(y0 + chin) // 2 + 1]
+        side = max(2, int(0.06 * w))
+        back = np.median(np.concatenate([row[:, :side], row[:, -side:]], axis=1).reshape(-1, 3), axis=0)
+        own = lum[y0:chin, x0:x1][sk[y0:chin, x0:x1]]
+        dark = float(np.median(own)) - float(np.median([c @ np.array([0.299, 0.587, 0.114]) for c in around])) if own.size else 0.0
+        if dark >= HAIR_DARK and float(np.abs(around[0] - back).max()) > HAIR_COLOR:
+            return got, ""
+    return None, "顔の肌とみた塊に、目の対も、囲む髪もありません"
 
 
 def trace_arms(image, mask, cx, half, sh_y, hip_y, H, bottom=None, on_leg=None, chains=None, hair=None) -> dict:
@@ -406,9 +512,11 @@ def points(image, mask=None) -> dict:
     from atelier.person import body_frame as bf
     image = image.convert("RGB")
     w, h = image.size
+    paper = True
     if mask is None:
         mask = pt.subject_mask(image)
-        if not bf.mask_reliable(mask):
+        paper = bf.mask_reliable(mask)
+        if not paper:
             mask = bf.local_mask(image, w * 0.05, w * 0.95, 0, h)
     if mask is None or not mask.any():
         return {}
@@ -419,7 +527,7 @@ def points(image, mask=None) -> dict:
         sizes = np.sort(ndimage.sum(mask, lab, range(1, n + 1)))[::-1]
         if sizes[1] >= 0.3 * sizes[0]:
             return {}
-    got = face(image, mask)
+    got = face(image, mask) if paper else sure_face(image, mask)[0]
     if got is None:
         return {}
     (fx0, fy0, fx1, chin), top, _ = got

@@ -534,6 +534,9 @@ ARM_GROW = 1.6            # 太い所を広げる倍（私の推測）
 ARM_REACH = 0.8           # 細い所の腕は、肩の印からこの頭の内に始まる（私の推測）
 HEAD_OFF = 0.2            # 髪を含む頭の幅に取る行は、区間の真ん中が顔の真ん中の列からこの倍（区間の幅の）の内（私の推測）
 HEAD_EVEN = 1.1           # 頭の幅がそろっているとみる、一番広い行と一番狭い行の比（椅子の手本で 1.04。腕が重なる行は 1.3 倍を超える。私の推測）
+HEAD_SHAPE = (0.5, 1.45)  # 背景のある絵で頭とみる枠の幅 ÷ 高さ（背景のある絵 46 枚で、合った頭は 0.59〜1.43、外れた横長の頭は 1.56 から）
+BEHIND_WIDE = 2.0         # 顎の下の主役の形がこの倍（頭の幅の）より広ければ、背景とつながっているとみる（私の推測）
+BEHIND_SHARE = 0.6        # それが続く行の割合（同じ 46 枚で、頭の合った物のうち、人物だけの形は 0.41 まで、背景の入った形は 0.71 から）
 HEAD_TALL = 1.3           # 髪を含む頭の高さは、髪を含む幅のこの倍まで（手本の 9 体で 1.0〜1.25 倍。私の推測）
 CROWN_LEAST = 0.3         # 載っている塊を顔に取るのは、一番大きな肌の塊のこの倍以上のときだけ（私の推測）
 PROFILE_FACE = 0.35       # 顔の肌の幅が髪を含む頭の幅のこの割合より細ければ横向きとみる（手本の正面 0.5〜1.0、剣士の横向き 0.21。私の推測）
@@ -2408,6 +2411,59 @@ def _person_part(frame):
     return np.isin(lab, list(keep)) if keep else m
 
 
+def _head_fits(box, face) -> bool:
+    """頭の枠が人の頭の形で、確かめた顔（figure_guess.sure_face の枠。無ければ None）がその中の頭の下寄りにあるか"""
+    x0, t, x1, chin = box
+    W, H = x1 - x0, chin - t
+    if H <= 0 or not HEAD_SHAPE[0] <= W / H <= HEAD_SHAPE[1]:
+        return False
+    if face is None:
+        return True
+    fx0, fy0, fx1, fchin = face
+    return (abs((fx0 + fx1) / 2 - (x0 + x1) / 2) <= 0.2 * W and fx1 - fx0 >= 0.3 * W
+            and fy0 >= t + 0.05 * H and t + 0.75 * H <= fchin <= t + 1.3 * H)
+
+
+def _joined_behind(base, mask, box) -> bool:
+    """主役の形が、頭のすぐ下で背景とつながっているか。頭の真ん中を含む区間が、顎の下 0.6 頭の行の大半で頭の幅の BEHIND_WIDE 倍より広い"""
+    import numpy as np
+    m0 = np.asarray(mask, bool)
+    m = _with_skin(base, m0, skin_of(base, m0))
+    x0, t, x1, chin = box
+    cx, H = (x0 + x1) / 2, chin - t
+    rows = range(int(max(0, chin)), int(min(m.shape[0], chin + 0.6 * H)))
+    runs = [_run_at(m[y], int(cx)) for y in rows]
+    wide = sum(r is not None and r[0] <= cx < r[1] and r[1] - r[0] > BEHIND_WIDE * (x1 - x0) for r in runs)
+    return len(runs) > 0 and wide >= BEHIND_SHARE * len(runs)
+
+
+def _on_person(base, frame, mf):
+    """背景のある絵（紙との差で主役の形を取れない絵）で、主役の形から測った骨組み mf が本当に人物の上にあるかを確かめる。
+    返すのは (引いてよい目印, 引かない物の訳)。無地の背景の絵では何も確かめず mf のまま返す。
+    背景の壁や床が肌や服と同じ色だと、主役の形に背景が入り、頭も肩も背景の上で測れてしまう（橙色の壁の部屋で、絵の左上の壁に
+    骨組みを引いた）。頭が確かめた顔に合わなければ骨組みごと引かず、顎の下で主役の形が背景とつながっていれば、頭だけを残す"""
+    from atelier.person import figure_guess
+    if figure_guess.on_paper(base):
+        return mf, ""
+    mask = frame.get("mask") if frame.get("kind") == "figure" else frame.get("subject")
+    sure, why = figure_guess.sure_face(base, mask)
+    face = None if sure is None else sure[0]
+    if mf is None or not _head_fits(mf["head_box"], face):
+        if mf is None and face is None:
+            return None, why
+        # 主役の形から測れなくても、確かめた顔の上に見当の目印の頭が乗っていれば、頭だけを引く
+        if face is not None and frame.get("kind") == "figure" and _head_fits(measured_head(base, frame)[0], face):
+            return frame, ""
+        return None, why or "主役の形から測った頭が、顔の位置に合いません"
+    if not _joined_behind(base, mask, mf["head_box"]):
+        return mf, ""
+    if face is None:
+        return None, why
+    none = {"右": None, "左": None}
+    return ({**mf, **{k: dict(none) for k in ("shoulders", "hips", "elbows", "wrists", "knees", "ankles")}, "center_line": None},
+            "主役の形が背景とつながっていて、肩から下を測れません")
+
+
 def draw(base, frame, add, lw, labels=None, person=False, hands=None) -> dict:
     """骨組みを add(点の列, 名前) で引き、{"present": 絵の中に見つかった物, "unread": {線: 測れなかった訳}, "measured": 測った値,
     "skeleton": 骨組みの出どころ（無ければ None）, "mask": 物の当たりを付けない、人物の体の全体} を返す。
@@ -2418,12 +2474,14 @@ def draw(base, frame, add, lw, labels=None, person=False, hands=None) -> dict:
     present = []
     if frame.get("kind") == "figure" and (frame.get("measured") or {}).get("points") == "guess":
         # 体の点が見当（figure_guess の比で置いた点）だけ: 肩・腰・膝・足首は主役の形で測り直してから引く（見当の比の位置には引かない）
-        mf = mask_frame(base, frame)
-        if mf is not None:
+        mf, why = _on_person(base, frame, mask_frame(base, frame))
+        if mf is not None and mf is not frame:
             _figure(base, mf, add, unread, measured, lw, present)
             skeleton = {"source": "mask", "measured": dict(mf["measured"])}
-        else:
+        elif not why:
             _figure(base, frame, add, unread, measured, lw, present)
+        if why:
+            unread["人物の骨組み"] = why
     elif frame.get("kind") == "figure":
         _figure(base, frame, add, unread, measured, lw, present)
     else:
@@ -2438,10 +2496,12 @@ def draw(base, frame, add, lw, labels=None, person=False, hands=None) -> dict:
         if skeleton is None and person:
             # 人物の頼みで、体の点も部位分けも読めなかった絵（姿勢の模型が無い回、顔の肌の見えない鎧の人など）:
             # 主役の形（マスク）から頭・中心線・肩と腰・手足を測って引く。測れなければ引かない
-            mf = mask_frame(base, frame)
+            mf, why = _on_person(base, frame, mask_frame(base, frame))
             if mf is not None:
                 _figure(base, mf, add, unread, measured, lw, present)
                 skeleton = {"source": "mask", "measured": dict(mf["measured"])}
+            if why:
+                unread["人物の骨組み"] = why
         # 体の点も部位の塊も無い絵（人のいない絵）は、人物の線を要らない物として引かず、訳も残さない。
         # ただし体の点の模型が例外で止まった（絵に人がいるかを読めなかった）ときは、道具の訳として残す（黙って捨てない）
         failed = [u for u in (frame.get("unread") or []) if u.startswith(("体の点を読めなかった訳", "体の点の見当"))]
