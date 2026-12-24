@@ -624,6 +624,20 @@ def _crowned_above(m, sk, sl, bh):
     return False
 
 
+def _open_disk(inner, r):
+    """半径 r の円で開いた形。inner は塊の画素から、塊の外の一番近い画素までの距離。
+    円の型を当てる binary_opening は、型の画素の数だけ手間が掛かり、その間ほかのスレッドを止める（1024×1536 の絵で 1 回 3 秒、
+    合わせて 1〜2 分。AtelIer の窓がアタリで止まった）。距離で比べれば半径によらず速く、答えは画素まで同じ。
+    距離の 2 乗は整数なので、間の 0.5 と比べて丸めの誤差を避ける"""
+    import numpy as np
+    from scipy import ndimage
+    core = inner * inner > r * r + 0.5
+    if not core.any():
+        return np.zeros_like(core)
+    near = ndimage.distance_transform_edt(~core)
+    return near * near < r * r + 0.5
+
+
 def _split_skin(m, sk, tall, least):
     """肌の出た服（水着・下着・袖の無い服）では、顔の肌が首・胸・腕の肌と 1 つの塊になり、顔の形（縦横の比と高さ）に入らない。
     髪の載った顔の形の塊が 1 つも無いときだけ、大きな塊を、半径を少しずつ大きくした円で開いて（首と腕は顔より細いので先に切れる）、
@@ -657,10 +671,10 @@ def _split_skin(m, sk, tall, least):
         part = lab[sl] == k
         y0, x0 = sl[0].start, sl[1].start
         r = 1
+        inner = ndimage.distance_transform_edt(np.pad(part, 1))[1:-1, 1:-1]   # 塊の外までの距離（どの半径でも同じ）
         # 塊の枠の中だけで開く（絵全体を開くと大きな絵で遅い）。半径は 1 画素ずつから、大きな絵では 1 割ずつ大きくする
         while r <= max(2, int(SPLIT_MOST * tall)):
-            yy, xx = np.ogrid[-r:r + 1, -r:r + 1]
-            opened = ndimage.binary_opening(np.pad(part, r + 1), structure=(xx * xx + yy * yy) <= r * r)[r + 1:-r - 1, r + 1:-r - 1]
+            opened = _open_disk(inner, r)
             lb, _nb = ndimage.label(opened)
             used = r
             kept.setdefault(used, np.zeros_like(sk))[sl] |= opened
