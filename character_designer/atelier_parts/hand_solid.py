@@ -9,6 +9,10 @@ tools/gen/hands.py の measure は、関節を絵の平面の上でだけ測る�
   - 指の色は、付け根から先への直線でなく関節をたどり、付け根 4 点のどれかと同じ肌なら手の色とする
     （4 点の真ん中の 1 色だけで比べると、折った指の影の中の付け根が基準になり、光の当たった指が手の色から外れた）
 指摘を外すだけで、足すことはしない。範囲も境目も変えない。
+
+つながった手や溶けた手でも、模型は人の手らしい立体を返すので、指の比だけを見ると崩れの指摘まで外れる。
+そこで、立体の手のひらの長さ（1 本の骨で、指を曲げても変わらない）が 5 通りの読みのどれかで範囲を外れた手は、
+立体の関節が当てにならないとみて、指摘を 1 つも外さない（believable）。
 """
 from __future__ import annotations
 
@@ -64,6 +68,19 @@ def _cover(hands, a, flat, joints, cut_off) -> float | None:
     return float(np.mean([any(hands.on_skin(at(p), c) for c in skin) for p in points]))
 
 
+def believable(hands, reads) -> bool:
+    """立体の関節で指摘を外してよい手か。reads は読みごとの _solid の返す物。1 つでも取れないか、
+    手のひらの長さが人の手の範囲（hands.NORMS）を外れたら、点が手の形に乗っていないので使わない"""
+    lo, hi = hands.NORMS["palm"]
+    for read in reads:
+        if read is None:
+            return False
+        solid = read[1]
+        if not lo <= np.linalg.norm(solid[9] - solid[0]) / (hands.length(solid, hands.FINGERS["middle"]) or 1.0) <= hi:
+            return False
+    return True
+
+
 def keep_real(hands, crop, m, bad, read, cut_off=False) -> list[str]:
     """1 回の読みの指摘 bad のうち、奥行きを入れて測っても崩れと言える物。read は _solid の返す物、
     cut_off は手の枠が絵の外にはみ出しているか"""
@@ -84,8 +101,8 @@ def keep_real(hands, crop, m, bad, read, cut_off=False) -> list[str]:
                 continue
         elif kind.endswith(COLOR):
             name = kind[:-len(COLOR)]
-            # 3 本以上を折った手の親指は、折った指か握った物の裏へ回る。見えない所の色は比べられない
-            if name in bent or (name == "thumb" and len(folded) >= 3):
+            # 伸ばした親指は、ほかの指を折っていても外さない。裏へ回ったのか、描けていないのかを、ここでは見分けられない
+            if name in bent:
                 continue
             # 指を折った手（付け根が影に入る）と、絵の端で切れた手だけを測り直す。開いた手の色の外れは、そのまま崩れとする
             if not folded and not cut_off:
@@ -106,20 +123,22 @@ def keep_real(hands, crop, m, bad, read, cut_off=False) -> list[str]:
 
 def measure(hands, im, box, rot):
     """hands.measure_steady と同じ 5 通りの切り出しと過半数の決め方で、読みごとの指摘を keep_real に通して決める（数値, 指摘）。
-    枠を取り直せない手（写りが小さい、点がでたらめ）は、立体の関節も当てにならないので、確かめ直さずに指摘を残す"""
+    枠を取り直せない手（写りが小さい、点がでたらめ）と、立体が人の手の形でない手（believable）は、確かめ直さずに指摘を残す"""
     first = hands.best_crop(im, box, rot, return_transform=True)
     m, bad, _ = hands.measure(first[0])
     if any(b.startswith("読めない") for b in bad):
         return m, bad
-    cut_off = box[0] < 0 or box[1] < 0 or box[2] > im.width or box[3] > im.height
-    reads = [(m, keep_real(hands, first[0], m, bad, _solid(hands), cut_off))]
+    reads = [(first[0], m, bad, _solid(hands))]
     for room in hands.ROOMS:
         c = hands._refit(im, first, room)
         if c is None:
             return m, bad
         more, notes, _ = hands.measure(c)
-        reads.append((more, keep_real(hands, c, more, notes, _solid(hands), cut_off)))
-    return vote(hands, reads)
+        reads.append((c, more, notes, _solid(hands)))
+    if not believable(hands, [read for *_, read in reads]):
+        return vote(hands, [(more, notes) for _c, more, notes, _read in reads])
+    cut_off = box[0] < 0 or box[1] < 0 or box[2] > im.width or box[3] > im.height
+    return vote(hands, [(more, keep_real(hands, c, more, notes, read, cut_off)) for c, more, notes, read in reads])
 
 
 def vote(hands, reads):

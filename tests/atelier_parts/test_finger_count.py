@@ -234,16 +234,19 @@ class FoldedTowardTheViewer(unittest.TestCase):
     FLAT = np.array([(200, 330), (170, 300), (150, 280), (135, 262), (120, 245)]
                     + [(x, 230 - n * j / 3) for x, n in ((160, 80), (190, 40), (220, 78), (250, 76)) for j in range(4)], float)
 
-    def check(self, folded):
-        """中指の先が手前に来て半分に縮んで見える手を、入口（hand_check.check）から検品する。立体の点は模型の出し方のまま渡す"""
+    def check(self, folded, palm=100, thumb=None):
+        """中指の先が手前に来て半分に縮んで見える手を、入口（hand_check.check）から検品する。立体の点は模型の出し方のまま渡す。
+        palm は立体の手のひらの長さ、thumb は親指の先の側に塗る色"""
         from unittest.mock import patch
         import hands
         from PIL import Image
         from atelier.person import hand_check
         im = Image.new("RGB", (448, 448), tuple(int(v) for v in SKIN))
+        if thumb:
+            im.paste(thumb, (110, 235, 160, 290))
         solid = np.zeros((21, 3))
         solid[:, :2] = self.FLAT
-        solid[[0, 5, 9, 13, 17], :2] = [(200, 330), (160, 230), (190, 230), (220, 230), (250, 230)]
+        solid[[0, 5, 9, 13, 17], :2] = [(190, 230 + palm), (160, 230), (190, 230), (220, 230), (250, 230)]
         for k in (5, 9, 13, 17):
             way = np.array([(0, 0, 0), (0, -30, 0), (0, -30, 30), (0, 0, 30)]) if folded else np.array([(0, -n, 0) for n in (0, 13, 26, 40)])
             if folded or k == 9:
@@ -261,6 +264,7 @@ class FoldedTowardTheViewer(unittest.TestCase):
                 patch.object(hand_check, "_hands", return_value=hands), patch.object(hand_check, "ensure_models", return_value=True), \
                 patch.object(hand_check, "find_hands", return_value=["100,150,300,350:0"]), \
                 patch.object(hands, "best_crop", return_value=(im, (0, 0, 448, 448), 0.0)), \
+                patch.object(hands, "_refit", return_value=im), \
                 patch.object(hands, "landmarks", side_effect=lambda _c: (im.copy(), self.FLAT.copy(), 0.95)), \
                 patch.object(hand_check, "_add_missed_hands"), patch.object(hand_check, "check_feet", return_value=([], [], "")), \
                 patch.object(hand_check, "_add_face", side_effect=same), patch.object(hand_check, "_drop_face_hands", side_effect=same), \
@@ -271,9 +275,19 @@ class FoldedTowardTheViewer(unittest.TestCase):
         self.assertEqual(self.check(folded=True), [])
 
     def test_the_same_look_with_straight_fingers_stays_broken(self):
-        bad = " ".join(self.check(folded=False))
+        bad = " ".join(self.check(folded=False, palm=45))   # 手のひらと中指の釣り合いは人の手のまま、ほかの指だけが長い
         for word in ("index", "ring", "指を数えられない"):
             self.assertIn(word, bad)
+
+    def test_a_skeleton_that_is_not_a_hand_dismisses_nothing(self):
+        """溶けた手・つながった手では、立体の手のひらが人の手より長くなる。その立体で指摘を外さない"""
+        bad = " ".join(self.check(folded=True, palm=140))
+        for word in ("index", "ring", "指を数えられない"):
+            self.assertIn(word, bad)
+
+    def test_a_straight_thumb_off_the_skin_stays_broken(self):
+        """ほかの指を折った手でも、伸ばした親指が手の色に乗っていなければ崩れのまま残す"""
+        self.assertEqual([b.split(" ")[0] for b in self.check(folded=True, thumb=(40, 60, 160))], ["thumbの手の色"])
 
 
 if __name__ == "__main__":
