@@ -68,6 +68,7 @@ LID_DIP = 1.5         # 上まぶたの点のうち、窓の中央値より下�
 EYE_DETAIL = 10.0      # 目の高さがこれより低い（画素）小さな目は、上まぶたとまつ毛だけを引く。下まぶたと瞳の線は上まぶたから
                        # 2〜4 画素の内を並び、同じ所を 2 本で引いた線になった（384 画素の全身の絵で 6 本。私の推測）
 CUT_LEAST = 0.02       # 目の囲みで切った道の残りが、この割合（短い辺）より短ければ捨てる（目尻に浮く切れ端になる。私の推測）
+TAIL_LEAST = 0.25      # 点の周りから探した目で、囲みの外に残す線の長さの下限（目の幅の倍。目尻と二重の線を残す。私の推測）
 OVER_LID = 0.11          # 上まぶたの弧からこれ（目の幅の倍）より上の線は、目の線でなく眉や前髪とみる（私の推測）
 EYE_SHARE = 0.6        # 道の点のこの割合より多くが目の所（少し広げた）にある線を、目の線とみる（私の推測）
 
@@ -517,9 +518,13 @@ def cut_paths(paths, major_count, eyes, size):
     for e in eyes:
         x0, y0, x1, y1 = e["box"]
         pad = 0.15 * e["width"]
-        boxes.append((x0 - pad, y0 - pad, x1 + pad, y1 + pad))
+        side = 0.0 if e.get("sought") else pad
+        boxes.append((x0 - side, y0 - pad, x1 + side, y1 + pad))
         cores.append((x0, y0, x1, y1))
     least = max(CUT_LEAST * min(size), 4.0)
+    sought = all(e.get("sought") for e in eyes)   # 点の周りから探した目は、まぶたの端の先の線（髪の影に入る目尻）を持たないので、道ごと外さず囲みの中だけを切る
+    if sought:
+        least = max(4.0, TAIL_LEAST * min(e["width"] for e in eyes))
     major, minor = [], []
     for i, path in enumerate(paths):
         if len(path) < 2:
@@ -529,7 +534,7 @@ def cut_paths(paths, major_count, eyes, size):
         if not any(hit):
             (major if i < major_count else minor).append(path)
             continue
-        if sum(hit) / len(hit) > EYE_SHARE:
+        if sum(hit) / len(hit) > EYE_SHARE and not sought:
             continue   # 目の線そのもの（前と同じく strokes に任せる）
         if math.dist(dense[0], dense[-1]) <= 1.5 and not any(
                 b[0] <= x <= b[2] and b[1] <= y <= b[3] for x, y in dense for b in cores):
@@ -675,7 +680,7 @@ def strokes(eyes, size, tool, *, width_of):
         pr = _taper(len(st["points"]), rise=0.3, fall=0.12, low=0.35, peak_at=0.75)
         st["points"] = [(x, y, p) for (x, y, _), p in zip(st["points"], pr)]
         out.append(st)
-        for lash in lash_paths(e):
+        for lash in e["lashes"] if e.get("sought") else lash_paths(e):
             sw = width_of("lash")
             st = sh.stroke(tool, ink, sw, _smooth_pts(lash, 2), "目・まつ毛", w, h, step=max(0.5, sw * 0.3))
             n = len(st["points"])
@@ -686,7 +691,8 @@ def strokes(eyes, size, tool, *, width_of):
             continue
         lower = e["lower"]
         # 下まぶたは目尻の側の 6 割だけを細く引く（全部を引くと目が線で囲まれて見えた。私の推測）
-        lower = lower[:max(2, int(round(0.6 * len(lower))))]
+        # 点の周りから探した目の下まぶたは、瞳の縁に触れる所までしか測っていないので、そのまま引く
+        lower = lower if e.get("sought") else lower[:max(2, int(round(0.6 * len(lower))))]
         if len(lower) >= 2:
             sw = width_of("lower")
             st = sh.stroke(tool, ink, sw, _smooth_pts(lower), "目・下まぶた", w, h, step=max(0.5, sw * 0.3))

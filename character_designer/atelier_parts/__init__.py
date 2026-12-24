@@ -8,5 +8,5 @@ AtelIer は何でも描く道具なので、人物（目・口・手・髪・骨
 AtelIer が見るのは次の 3 行。この行は動かさずに読まれるので、数をそのまま書く。
 """
 API = 1              # 口の版。AtelIer の atelier/specialties.py の api と同じ物だけが読まれる
-REVISION = 5         # 中身の版。部品を変えたら 1 つ上げる
+REVISION = 6         # 中身の版。部品を変えたら 1 つ上げる
 NEEDS = "0.1.512"    # 要る AtelIer の版
