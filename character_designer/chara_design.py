@@ -11,7 +11,9 @@
 from __future__ import annotations
 
 import re
+import shutil
 import sys
+import uuid
 from pathlib import Path
 
 # 向きの名前は資料の決まり（tools/gen/charsheet.py の view-front・view-back・view-left・view-right）にそろえる。
@@ -386,6 +388,15 @@ def eye_crop(image, faces=None):
     return image.crop((int(x0), int(y0 + fh * 0.25), int(x1), int(y0 + fh * 0.65)))
 
 
+def _views_title(have) -> str:
+    """向きの絵の区画の名前。必要な向きがそろったときだけ三面図・四面図と呼び、足りなければ欠けた向きを書く
+    （枚数だけで決めると、正面 1 枚や、背面の無い 3 枚も三面図と出た）"""
+    if set(FOUR_VIEWS) <= set(have):
+        return "四面図"
+    missing = [VIEW_JA[v] for v in TURN_VIEWS if v not in have]
+    return f"全身の図（{'・'.join(missing)}なし）" if missing else "三面図"
+
+
 def sheet_blocks(ident: str, home=None) -> dict:
     """シートの区画（鍵 → (レイヤーの名前, 絵)）。中身の無い区画は入れない"""
     from PIL import Image
@@ -403,11 +414,11 @@ def sheet_blocks(ident: str, home=None) -> dict:
             ("いつもの服", c.get("outfit", "")), ("目", (c.get("eyes") or {}).get("tags", "")), ("決まり", c.get("rules", "")),
             ("描かない物", c.get("negative", ""))]
     out["profile"] = ("名前と設定", _text_block(c.get("name", ident), prof))
-    views = [(VIEW_JA[v], opened(imgs[f"view-{v}"])) for v in FOUR_VIEWS if f"view-{v}" in imgs]
-    if not views and "color" in imgs:
-        views = [("色の手本", opened(imgs["color"]))]
-    if views:
-        out["views"] = ("三面図" if len(views) <= 3 else "四面図", _strip(views, 900))
+    have = [v for v in FOUR_VIEWS if f"view-{v}" in imgs]
+    if have:
+        out["views"] = (_views_title(have), _strip([(VIEW_JA[v], opened(imgs[f"view-{v}"])) for v in have], 900))
+    elif "color" in imgs:
+        out["views"] = ("色の手本", _strip([("色の手本", opened(imgs["color"]))], 900))
     names = {e["id"]: e["name"] for e in b.expressions_of(ident)}
     expr = [(names.get(k[5:], k[5:]), opened(v)) for k, v in imgs.items() if k.startswith("expr-")]
     if expr:
@@ -488,19 +499,20 @@ LAST_SHEET: list = []   # 直前に書いたシートの全面のレイヤー（
 
 
 def write_sheet_psd(ident: str, out=None, home=None, layout: str = SHEET_LAYOUT) -> Path:
-    """キャラクターシートをレイヤーの PSD で書き、まとめた PNG を隣に置く（既定は設定資料の隣の <id>-sheet.psd と .png）"""
+    """キャラクターシートをレイヤーの PSD で書き、まとめた PNG を隣に置く（既定は設定資料の隣の <id>-sheet.psd と .png）。
+    両方を書きかけに書き終えてから 2 つとも替える。先に PNG を本番に書くと、PSD で失敗したとき片方だけ新しくなった"""
     from atelier.files.project_file import write_psd
     from PySide6.QtGui import QImage
     snap = compose_sheet(ident, home, layout)
     out = Path(out) if out else bible(home).BIBLE / "characters" / f"{ident}-sheet.psd"
     out.parent.mkdir(parents=True, exist_ok=True)
-    snap["merged"].convert("RGB").save(out.with_suffix(".png"))
+    picture = snap["merged"].convert("RGB")
 
     def q(im):
         im = im.convert("RGBA")
         return QImage(im.tobytes(), im.width, im.height, im.width * 4, QImage.Format_RGBA8888).copy()
     # キャンバスに開くときの全面のレイヤー（名前、絵、表示、不透明度。project.apply の形）。PSD には区画の所だけを書く
-    LAST_SHEET[:] = [(l.name, q(l.image), True, 1.0) for l in snap["layers"]]
+    opened = [(l.name, q(l.image), True, 1.0) for l in snap["layers"]]
     for l in snap["layers"]:
         box = l.image.getchannel("A").getbbox() if l.name != "背景" else None
         if box:   # 区画の所だけを書く（全面の透明を 8 枚書くと 1 枚のシートが 150MB を超えた）
@@ -508,8 +520,41 @@ def write_sheet_psd(ident: str, out=None, home=None, layout: str = SHEET_LAYOUT)
             l.image = l.image.crop(box)
         l.image = q(l.image)
     snap["merged"] = q(snap["merged"])
-    write_psd(snap, out)
+    mark = uuid.uuid4().hex
+    parts = [(out.with_name(f"{p.name}.{mark}.part"), p) for p in (out, out.with_suffix(".png"))]
+    try:
+        write_psd(snap, parts[0][0])
+        picture.save(parts[1][0], format="PNG")
+        _replace_together(parts)
+    finally:
+        for part, _p in parts:
+            part.unlink(missing_ok=True)
+    LAST_SHEET[:] = opened
     return out
+
+
+def _replace_together(parts):
+    """書きかけを本番に替える（(書きかけ, 本番) の並び）。途中で替えられなくなったら（ほかのソフトが開いているなど）、
+    先に替えた物も前の中身に戻す"""
+    kept, done = {}, []
+    try:
+        for part, path in parts:
+            if path.exists():
+                kept[path] = path.with_name(part.name + ".old")
+                shutil.copy2(path, kept[path])
+        for part, path in parts:
+            part.replace(path)
+            done.append(path)
+    except OSError:
+        for path in done:
+            if path in kept:
+                kept[path].replace(path)
+            else:
+                path.unlink(missing_ok=True)
+        raise
+    finally:
+        for old in kept.values():
+            old.unlink(missing_ok=True)
 
 
 # ---- 追加資料（キャラクターデザイナーのメニューの項目）。名前は design_status の「足りない物」と同じ ----
@@ -672,6 +717,25 @@ def _cm(text: str) -> float | None:
     return float(m.group(1)) if m else None
 
 
+def _figure_only(im):
+    """身長を測るために、人物の周りの余白を落とした絵。透明の余白と、無地の地の余白だけを落とす。
+    地に場面や濃淡のある絵は、人物の端を画素だけでは決められないので、そのまま返す"""
+    import numpy as np
+    from PIL import Image, ImageFilter
+    a = np.asarray(im).astype(int)
+    if a[..., 3].min() <= 60:
+        mask = a[..., 3] > 60
+    else:
+        rgb = a[..., :3]
+        edge = np.concatenate([rgb[0], rgb[:, 0], rgb[:, -1]])   # 下の縁は足や影が触れるので見ない
+        ground = np.median(edge, axis=0)
+        if (np.abs(edge - ground).max(axis=1) < 20).mean() < 0.97:
+            return im
+        mask = np.abs(rgb - ground).max(axis=2) >= 20
+    box = Image.fromarray((mask * 255).astype("uint8")).filter(ImageFilter.MedianFilter(3)).getbbox()   # 地の細かいごみは人物に数えない
+    return im.crop(box) if box else im
+
+
 def height_compare(ident: str, others=(), home=None) -> dict:
     """身長の比較（detail-height）。この人物とほかの人物の正面の絵を、設定の身長（〜cm）の比で並べ、目盛りを引く。
     絵は描かない（並べるだけ）。身長の書いていない人物は 160cm として並べ、名前の横に「身長未設定」と書く"""
@@ -686,16 +750,18 @@ def height_compare(ident: str, others=(), home=None) -> dict:
             continue
         c = b.load("characters", i)
         with Image.open(root / rel) as im:
-            people.append((c.get("name", i), _cm(c.get("height", "")), im.convert("RGBA")))
+            people.append((c.get("name", i), _cm(c.get("height", "")), _figure_only(im.convert("RGBA"))))
     if not people:
         raise NotReady("並べる絵がありません。三面図を先に描いてください")
     tallest = max(p[1] or 160 for p in people)
     H, top, f = 1000, 80, _font(28)
-    tiles = []
+    tiles, probe = [], ImageDraw.Draw(Image.new("L", (1, 1)))
     for name, cm, im in people:
         h = round(H * (cm or 160) / tallest)
-        tiles.append((name + ("" if cm else "（身長未設定）"), cm, im.resize((max(1, round(im.width * h / im.height)), h), Image.LANCZOS)))
-    W = 120 + sum(t[2].width + 40 for t in tiles)
+        label = name + (f" {cm:g}cm" if cm else "（身長未設定）")
+        im = im.resize((max(1, round(im.width * h / im.height)), h), Image.LANCZOS)
+        tiles.append((label, im, max(im.width, round(probe.textlength(label, font=f)))))   # 細い人物の名前が隣の名前に重ならない幅を取る
+    W = 120 + sum(w + 40 for _l, _im, w in tiles)
     out = Image.new("RGBA", (W, H + top + 60), (255, 255, 255, 255))
     d = ImageDraw.Draw(out)
     for k in range(0, int(tallest) + 1, 10):   # 10cm ごとの目盛り
@@ -704,10 +770,10 @@ def height_compare(ident: str, others=(), home=None) -> dict:
         if k % 50 == 0:
             d.text((8, y - 14), f"{k}cm", font=f, fill=(90, 90, 90))
     x = 120
-    for name, cm, im in tiles:
-        out.alpha_composite(im, (x, top + H - im.height))
-        d.text((x, top + H + 10), name + (f" {cm:g}cm" if cm else ""), font=f, fill=(30, 30, 30))
-        x += im.width + 40
+    for label, im, w in tiles:
+        out.alpha_composite(im, (x + (w - im.width) // 2, top + H - im.height))
+        d.text((x, top + H + 10), label, font=f, fill=(30, 30, 30))
+        x += w + 40
     return {"detail-height": _add(b, ident, "detail-height", out)}
 
 

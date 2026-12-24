@@ -246,23 +246,27 @@ svg circle{fill:ACCENT}"""
 
 def page_turn(ident, c, th, figs, out):
     """四面図と色: 同じ縮尺の向きの図を高さの線とともに大きく、色指定の表を右に"""
-    im, centers = sl._row(figs)
+    # 図は色の表の左の枠に、高さと幅の両方で収める。高さだけで合わせると、横に広い 4 枚で正面が画面の外に出て、背面が表に重なった
+    left, room, tall = 112, 700, H - 190   # 左の 60〜112 は「頭の上」などの字の場所、右は表（832 から）の手前まで
+    for gap in (0.5, 0.35, 0.2, 0.1):   # 幅が足りないときは、人物を小さくする前に間を詰める
+        im, centers = sl._row(figs, gap)
+        if im.width * tall <= im.height * room:
+            break
     sw = cs._swatches(c)
     rows = "".join(f'<tr><td><i style="background:{s["hex"]}"></i></td><td><b>{html.escape(s["name"])}</b><br>'
                    f'<small>{html.escape(s["role"])}　{s["hex"]}</small></td><td class=p>{s["share"] * 100:.0f}%</td></tr>' for s in sw)
-    fh = H - 190
-    s = fh / im.height
-    fw = im.width * s
-    fx = 60 + (790 - fw) / 2
-    caps = "".join(f'<div class=cap style="left:{fx + fw * cx:.0f}px;top:{110 + fh + 10}px">{html.escape(n)}</div>'
+    s = min(tall / im.height, room / im.width)
+    fh, fw = im.height * s, im.width * s
+    fx, fy = left + (room - fw) / 2, 110 + (tall - fh) / 2
+    caps = "".join(f'<div class=cap style="left:{fx + fw * cx:.0f}px;top:{fy + fh + 10:.0f}px">{html.escape(n)}</div>'
                    for (n, _), cx in zip(figs, centers))
-    guides = "".join(f'<div class=g style="top:{110 + fh * t:.0f}px"><span>{n}</span></div>' for n, t in (("頭の上", 0), ("半分", .5), ("足の下", 1)))
+    guides = "".join(f'<div class=g style="top:{fy + fh * t:.0f}px"><span>{n}</span></div>' for n, t in (("頭の上", 0), ("半分", .5), ("足の下", 1)))
     title = "四面図" if len(figs) >= 4 else "正面・背面図"
     body = (f'<div class=h><b>03 — TURNAROUND</b><span>{title}と色</span></div>{guides}'
-            f'<img class=t src="{sl._uri(im)}" style="left:{fx:.0f}px;top:110px;height:{fh}px">{caps}'
+            f'<img class=t src="{sl._uri(im)}" style="left:{fx:.0f}px;top:{fy:.0f}px;height:{fh:.0f}px">{caps}'
             f'<table>{rows}</table><div class=folio>03 — {title}と色</div>')
     css = """.t{position:absolute}
-.g{position:absolute;left:60px;width:790px;border-top:1px dashed ACCENT;opacity:.6}
+.g{position:absolute;left:60px;width:752px;border-top:1px dashed ACCENT;opacity:.6}
 .g span{position:absolute;left:0;top:4px;font-size:10.5px;color:SUBC}
 .cap{position:absolute;transform:translateX(-50%);font-size:11px;letter-spacing:.2em;color:SUBC}
 table{position:absolute;right:48px;top:120px;width:320px;table-layout:fixed;border-collapse:collapse;font-size:12.5px}
@@ -288,9 +292,13 @@ def page_faces(ident, c, th, out):
         if bb:
             line = f'<img class=la src="{sl._uri(la.crop(bb))}">'
     cols = 3 if len(faces) > 4 else max(1, len(faces))
+    # 絵は正方形なので、枚数が少ないと 1 枚が高くなりすぎる。絵と名前（34px）がページ番号の上（740px）に収まる幅にする
+    rows = -(-len(faces) // cols) or 1
+    side = (740 - 110 - 14 * (rows - 1)) / rows - 34
+    wide = min(760, side * cols + 14 * (cols - 1))
     body = (f'<div class=h><b>04 — EXPRESSION</b><span>表情と線画</span></div>'
-            f'<div class=g style="grid-template-columns:repeat({cols},1fr)">{tiles}</div>{line}<div class=folio>04 — 表情と線画</div>')
-    css = """.g{position:absolute;left:48px;top:110px;width:760px;display:grid;gap:14px}
+            f'<div class=g style="width:{wide:.0f}px;grid-template-columns:repeat({cols},1fr)">{tiles}</div>{line}<div class=folio>04 — 表情と線画</div>')
+    css = """.g{position:absolute;left:48px;top:110px;display:grid;gap:14px}
 figure{background:#fff}
 figure img{display:block;width:100%;aspect-ratio:1/1;object-fit:cover;object-position:50% 20%}
 figcaption{font-size:11.5px;letter-spacing:.2em;padding:6px 8px;color:SUBC}

@@ -484,6 +484,11 @@ FORE_EDGE = 3.0           # 前腕の帯を切る輪郭: 明るさの勾配が�
 FORE_RATIO = 0.85         # 前腕（肘から手首）の長さは上腕（肩の関節から肘）のこの倍（人の前腕は上腕の 0.8〜0.9 倍ほど。私の推測）
 STRAIGHT_BEND = 25.0       # 肘の曲がりがこの度より小さい腕を真っすぐとみる（私の推測）
 ELBOW_OFF = 0.12           # 真っすぐな腕の肘の割合のずれの上限（肩から手首の長さの倍。私の推測）
+HIP_WIDE = 2.2             # 腰の行を疑う幅（頭の高さの倍。腰の幅を抑える 0.75 倍に届く幅）
+ARM_LATE = 0.5             # 腕のたどり始めの、腰より下の限り（頭の高さの倍。私の推測）
+UPPER_LEAST = 0.3          # 肘が肩の上に乗ったとみる上腕の長さ（頭の高さの倍。私の推測）
+UPPER_MOST = 1.6           # 上腕の長さの上限（頭の高さの倍。手本で合っていた上腕は 1.47 まで。私の推測）
+FORE_LEAST = 0.35          # 前腕の長さの下限（上腕の倍。手本で合っていた前腕は、上へ伸ばした腕の 0.37 倍から。私の推測）
 THIGH_FLARE = 0.25         # 腿の外側の縁が、1 行上がるごとに外へ広がる幅の上限（画素。私の推測）
 HAND_LOW = 0.7             # 立った人の下ろした手首は、腰から膝のこの割合より下へは来ない（指の先で腿の真ん中ほど。私の推測）
 FORE_LEN = (0.5, 1.2)     # 肘から帯の先までが、この頭の倍の間の帯だけを前腕とみる（短いのは肘の切れ端、長いのは胴や脚へ広がった物。私の推測）
@@ -534,6 +539,16 @@ CROWN_LEAST = 0.3         # 載っている塊を顔に取るのは、一番大�
 PROFILE_FACE = 0.35       # 顔の肌の幅が髪を含む頭の幅のこの割合より細ければ横向きとみる（手本の正面 0.5〜1.0、剣士の横向き 0.21。私の推測）
 PROFILE_SHOULDER = 0.65   # 横向きの肩の高さは、顎の下で胴の区間の幅が頭の高さのこの倍に初めて届く行（剣士の横向きの肩で 0.63 倍。私の推測）
 PROFILE_HALF = 0.3        # 横向きの肩の印は、肩の行の胴の区間の真ん中から区間の幅のこの倍ずつ前と後ろ（私の推測）
+CHIN_FROM = 0.7           # 顎を探し始める高さ（頭のてっぺんから、髪を含む頭の幅のこの倍。私の推測）
+CHIN_FROM_NECK = 0.9      # 主役の形の首から測った、髪の広がりの無い細い枠での同じ高さ（眼鏡の行の谷より下。私の推測）
+CHIN_TO = 1.6             # 顎を探し終える高さ（同じ物差し。私の推測）
+CHIN_NARROW = 0.62        # 顎と首の境とみる、肌の幅の谷（谷より上の一番広い幅のこの割合まで。手本の 33 枚で 0.27〜0.55。私の推測）
+CHIN_WRONG = 0.18         # 測った顎が肌の谷からこの割合（頭の高さの倍）より外れれば、谷を顎とする（合っていた顎の外れは、襟巻きの行に谷が出た剣士の 0.153 まで、直した顎の外れは 0.195 から。私の推測）
+CHIN_SAME = 0.1            # 主役の形の首と測った顎が合っているとみる外れ（頭の高さの倍。剣士の正面で 0.06、胸まで顔にした立ち姿で 0.15。私の推測）
+NECK_WIDE = 0.3            # 髪を外した首の幅の下限（頭の高さの倍。これより細いのは髪の間の切れ端。私の推測）
+NECK_FAR = 1.45           # 首は、頭のてっぺんから頭の幅のこの倍までにあれば、それより下の細い所より先に取る（私の推測）
+NECK_PAST = 1.35          # 測った頭が、首までの形より縦も横もこの倍を超えて大きければ、胸まで顔に入れたとみる（手本で合っていた頭は 1.15 倍まで。私の推測）
+EYE_SPAN = (0.35, 0.8)    # 目の高さとみる範囲（頭のてっぺんから顎までの割合。私の推測）
 CROWN = 0.15              # 顔の肌の塊の上の、この割合（塊の高さの倍）の行に肌でない主役の形（髪・帽子）があれば、頭の載った顔とみる（私の推測）
 
 
@@ -834,6 +849,81 @@ def _skin_head(base, m, top, bottom, skin=None):
     return (mid - half, float(r), mid + half, float(chin)), float(c), float(eye), face_w / max(1.0, 2 * half)
 
 
+def _chin_valley(m, sk, box, start=CHIN_FROM):
+    """頭の枠の列の中で、肌の幅が一度細くなってまた広がる行（顎の線と影で肌が切れる、顔と首の境）。無ければ None。
+    眼鏡・皺・ひげで顔の肌が割れた絵は塊の形では顎が読めず（目の高さを顎とした）、首と胸の肌がつながった絵では胸まで顔になった。
+    行ごとの肌の幅は、塊が割れてもつながっても同じ所に谷が出る"""
+    import numpy as np
+    from scipy import ndimage
+    x0, t, x1, _chin = box
+    wide = x1 - x0
+    a, b = int(max(0, x0)), int(min(m.shape[1], x1))
+    r = max(1, int(0.04 * wide))
+    s = (sk & m)[int(t):int(min(m.shape[0], t + (CHIN_TO + 0.5) * wide)), a:b]
+    if b - a < 8 or s.shape[0] < wide:
+        return None
+    s = ndimage.binary_closing(np.pad(s, r + 1), iterations=r)[r + 1:-r - 1, r + 1:-r - 1]
+    prof = ndimage.uniform_filter1d(s.sum(axis=1).astype(float), max(3, int(0.05 * wide)))
+    near = int(0.15 * wide)
+    for i in range(int(start * wide), min(len(prof) - 2, int(CHIN_TO * wide))):
+        above, below = float(prof[:i].max()), float(prof[i:i + int(0.5 * wide)].max())
+        if (above > 0.3 * wide and prof[i] <= CHIN_NARROW * above and below >= 1.25 * prof[i] + 2
+                and prof[i] <= prof[max(0, i - near):i + near].min() + 1e-6):
+            return float(int(t) + i)
+    return None
+
+
+def _checked_head(m, skin, got, top, bottom):
+    """顔の肌の塊から測った頭（_skin_head の答え）を、主役の形の首と、肌の幅の谷で確かめて直す。合っていればそのまま返す。
+    - 頭の枠が主役の形の首より下にある: 肩から腕の広い肌を顔と読んだ（太った人とドワーフで、頭の丸が二の腕に出た）。首より上の形を頭にする
+    - 頭が首より NECK_PAST 倍下まで続く: 白髪で髪と額が分かれず、首と胸の肌まで顔にした（年配の男性）。同じく首で頭を決める
+    - 顎が肌の谷から CHIN_WRONG 頭より外れる: 谷を顎にし、頭の幅を測り直す（眼鏡の年配の女性とひげの人）
+    - 目の高さが頭の EYE_SPAN の外: 首の肌を顔と読んで目が顎の上に出た。頭の高さの割合で置く"""
+    import numpy as np
+    from atelier.person import body_frame
+    (x0, t, x1, chin), nose_x, eye_y, share = got
+    neck = _mask_head(m, top, bottom)
+    box = None
+
+    def hairy(b):   # 枠の上の 1/4 の主役の形の半分より多くが、肌でない（髪・帽子）
+        part = (slice(int(b[1]), int(b[1] + max(1, 0.25 * (b[3] - b[1])))), slice(int(b[0]), int(b[2])))
+        return bool(m[part].sum() > 2 * (skin & m)[part].sum())
+    if neck is not None and (t >= neck[1] + 0.8 * (neck[3] - neck[1]) or (chin - t > NECK_PAST * (neck[3] - neck[1]) and x1 - x0 > NECK_PAST * (neck[2] - neck[0]))):
+        wide, high = neck[2] - neck[0], neck[3] - neck[1]
+        run = _run_at(m[int(min(m.shape[0] - 1, neck[3] + 0.5 * high))], int((neck[0] + neck[2]) / 2))
+        inside = (skin & m)[int(neck[1]):int(neck[3]), int(neck[0]):int(neck[2])]
+        # 頭の上に上げて組んだ手も「首より上の形」になる（伸びの手本）。顔がその下にあるのに髪の載らない肌だけの形は、頭とみない
+        if t >= neck[1] + 0.8 * high and not hairy(neck):
+            pass
+        elif FACE_ASPECT[0] <= wide / max(1.0, high) <= FACE_ASPECT[1] and run is not None and run[1] - run[0] >= 1.2 * wide \
+                and inside.size and inside.mean() >= 0.15:
+            box = (neck[0], neck[1], neck[2], _chin_valley(m, skin, neck, CHIN_FROM_NECK) or neck[3])
+    else:
+        valley = _chin_valley(m, skin, (x0, t, x1, chin))
+        # 谷が測った顎より上なら、主役の形の首が測った顎と合わないときだけ（肌の色の帽子では、帽子と顔の間に谷が出る。剣士の手本）
+        same = neck is not None and abs(neck[3] - chin) <= CHIN_SAME * (chin - t)
+        if valley is not None and abs(valley - chin) > CHIN_WRONG * (valley - t) and (
+                valley > chin or (not same and hairy((x0, t, x1, chin)))):
+            high, mid = valley - t, (x0 + x1) / 2
+            runs = [_run_at(m[y], int(mid)) for y in range(int(t), int(t + 0.75 * high))]
+            runs = [r for r in runs if r is not None and r[0] <= mid < r[1] and r[1] - r[0] <= 1.3 * high]
+            if runs:
+                wide = max(runs, key=lambda r: r[1] - r[0])
+                box = (float(wide[0]), t, float(wide[1]), valley)
+    if box is not None:
+        x0, t, x1, chin = (float(v) for v in box)
+        face = (skin & m)[int(t):int(chin), int(x0):int(x1)]
+        rows = face.sum(axis=1)
+        first = int(np.argmax(rows >= 0.5 * rows.max()))
+        cols = np.nonzero(face[first:].sum(axis=0) >= 0.3 * max(1, len(rows) - first))[0]
+        if len(cols):
+            nose_x, share = x0 + float(cols[0] + cols[-1] + 1) / 2, float(cols[-1] + 1 - cols[0]) / max(1.0, x1 - x0)
+        eye_y = t + first + 0.45 * (chin - t - first)
+    if not EYE_SPAN[0] <= (eye_y - t) / max(1.0, chin - t) <= EYE_SPAN[1]:
+        eye_y = t + body_frame.TOP_ABOVE_EYES * (chin - t)
+    return (x0, t, x1, chin), nose_x, eye_y, share
+
+
 def _mask_head(m, top, bottom):
     """顔の肌が読めないときの頭の枠: 主役の形の上から首（幅が一番細くなる行）まで。
     首は、てっぺんから背の 7〜25% の間で、そこより上の一番広い幅の 8 割より細い一番細い行。読めなければ None"""
@@ -852,14 +942,17 @@ def _mask_head(m, top, bottom):
         if run is not None:
             cx = (run[0] + run[1]) / 2
     best = None
-    widest = 0
+    widest = widest_head = 0   # いま見ている行までの一番広い幅と、首を取ったときのそれ（下の肩の幅を混ぜない）
     for y, run in widths:
+        if best is not None and y > top + NECK_FAR * widest_head:
+            break   # 頭の幅から見て首の来る高さで首が取れた。それより下の細い所は、紙と同じ色の服で形の欠けた胴
         wd = 0 if run is None else run[1] - run[0]
         if y < top + 0.07 * tall:
             widest = max(widest, wd)
             continue
         if run is not None and wd < 0.8 * widest and (best is None or wd < best[1][1] - best[1][0]):
             best = (y, run)
+            widest_head = widest
         widest = max(widest, wd)
     if best is None:
         return None
@@ -1009,6 +1102,7 @@ def _leg_joints(trace, hip, H, hidden=False):
     hidden（もう片方の脚の後ろに入って切った脚）は先が足の裏ではないので、足首は見えている最後の行（脚が隠れた所）に置く。
     先から上で一番細い行を足首にすると、曲げた膝の裏の細い所を足首と読んだ（歩きの手本の上げた左脚）"""
     import math
+    import numpy as np
     if len(trace) < 3 or trace[-1][0] - trace[0][0] < 1.0 * H:
         return None
     end = trace[-1][0]
@@ -1020,7 +1114,12 @@ def _leg_joints(trace, hip, H, hidden=False):
     if hidden:
         ay, ar = trace[-1]
     ankle = ((ar[0] + ar[1]) / 2, float(ay))
-    mids = [((r[0] + r[1]) / 2, float(yy)) for yy, r in trace if yy <= ay]
+    # たどり始めの行に、もう片方の腿か手が付いて広い行があれば外す（その行の真ん中は脚の間に出て、延ばした膝が脚の外に出た）
+    leg_w = float(np.median([r[1] - r[0] for yy, r in trace if yy <= trace[0][0] + 0.5 * H]))
+    lead = 0
+    while lead < len(trace) - 3 and trace[lead][1][1] - trace[lead][1][0] > LEG_MERGE * leg_w:
+        lead += 1
+    mids = [((r[0] + r[1]) / 2, float(yy)) for yy, r in trace[lead:] if yy <= ay]
     # 曲がりは、たどり始め（股の下の太もも）から足首までの直線から測る。腰の関節の列は脚の上に無いことがあり（開いた脚）、
     # 腰から測るとたどり始めの点が一番離れて、膝を股のすぐ下に置いた（構えの手本）
     top = mids[0]
@@ -1160,6 +1259,37 @@ def _straight_elbow(shoulder, elbow, wrist, H, inside):
     # 腕の道は少し反るので、直線の上の点が紙なら（曲がった腕の見落とし）直さない
     x, y = shoulder[0] + (wrist[0] - shoulder[0]) * at, shoulder[1] + (wrist[1] - shoulder[1]) * at
     return (x, y) if inside(x, y) else elbow
+
+
+def _checked_arm(m, shoulder, elbow, wrist, H, hip_y):
+    """肩・肘・手首の長さの釣り合いが人の腕にならない腕を直す。直せない所は印を置かない（あることにしない）。返すのは (肘, 手首)。
+    - 肘が肩の上にある（上腕が頭 UPPER_LEAST 個より短く、前腕だけ長い）: たどりの始まりを肘と読んだ。真っすぐな腕の割合の高さで、腕の形へ寄せる
+    - 上腕が頭 UPPER_MOST 個より長く、肘が腰より下: 手首を肘と読み、その先の手の先を手首とした。肘を手首にし、肘は真っすぐな腕の割合で置く
+    - 前腕が上腕の FORE_LEAST 倍より短い: 前腕の途中（入れ墨や袖の境）で切れた。肘までにする"""
+    import math
+    at = 1 / (1 + FORE_RATIO)
+
+    def straight(end):
+        x, y = shoulder[0] + (end[0] - shoulder[0]) * at, shoulder[1] + (end[1] - shoulder[1]) * at
+        r = _run_at(m[int(min(m.shape[0] - 1, max(0, y)))], int(round(x)))
+        if r is None:
+            return None
+        if not r[0] <= x < r[1]:   # 反った腕で直線の上が紙。同じ行の腕の、近い側の縁から少し内へ
+            inset = min(0.1 * H, (r[1] - r[0]) / 2)
+            near = r[0] + inset if x < r[0] else r[1] - inset
+            if abs(near - x) > ELBOW_SNAP * H:
+                return None
+            x = near
+        return float(x), float(y)
+    upper, fore = math.dist(shoulder, elbow), math.dist(elbow, wrist)
+    if upper < UPPER_LEAST * H and fore > 1.2 * H and wrist[1] - shoulder[1] > 1.2 * H:
+        return (straight(wrist) or elbow), wrist
+    if upper > UPPER_MOST * H and fore < 0.5 * upper and elbow[1] > hip_y:
+        got = straight(elbow)
+        return (elbow, None) if got is None else (got, elbow)
+    if fore < FORE_LEAST * upper:
+        return elbow, None
+    return elbow, wrist
 
 
 def _skin_arm(base, m, shoulder, sign, cx, chin, H, bottom, skin=None, hip_y=None):
@@ -1720,6 +1850,8 @@ def mask_frame(base, frame):
     got = None
     try:
         got = _skin_head(base, m, top, bottom, skin)
+        if got is not None:
+            got = _checked_head(m, skin, got, top, bottom)
     except Exception:   # noqa: BLE001  scipy が無ければ主役の形の首で測る
         got = None
     if got is not None:
@@ -1753,18 +1885,22 @@ def mask_frame(base, frame):
         body = m
     # 肩（正面と背面は穴のままの形で測る。穴を埋めると腕と胴が 1 つの区間になって一番広い幅が広がり、肩が胸まで下がった）
     profile = face_share < PROFILE_FACE
-    band = []
-    for y in range(int(chin), int(min(h - 1, chin + 1.2 * H))):
-        run = _run_at((body if profile else m)[y], int(round(cx)))
-        band.append((y, run, 0 if run is None else min(run[1] - run[0], BODY_WIDE * H)))
-    widest = max((b[2] for b in band), default=0)
-    neck_w = min((b[2] for b in band if b[0] <= chin + 0.5 * H and b[2] > 0), default=0)
-    if profile:
-        # 横向き: 肩の厚みは頭の高さより細く、胴は胸と腕で下へ広がるので、正面の幅の決まりでは肩が胸の下まで下がるか読めなかった
-        need = PROFILE_SHOULDER * H
-    else:
-        need = max(0.9 * H, min(SHOULDER_SHARE * widest, SHOULDER_WIDE * H, neck_w + SHOULDER_OVER_NECK * H))
-    pick = next((b for b in band if b[0] >= chin + NECK * H and b[2] >= need), None)
+    # 紙と同じ色の服（白いシャツ）は主役の形に穴が開き、胴の区間が皺の切れ端になって肩の幅に届かない。そのときだけ穴を埋めた形で測り直す
+    for form in ([body] if profile else [m, body]):
+        band = []
+        for y in range(int(chin), int(min(h - 1, chin + 1.2 * H))):
+            run = _run_at(form[y], int(round(cx)))
+            band.append((y, run, 0 if run is None else min(run[1] - run[0], BODY_WIDE * H)))
+        widest = max((b[2] for b in band), default=0)
+        neck_w = min((b[2] for b in band if b[0] <= chin + 0.5 * H and b[2] > 0), default=0)
+        if profile:
+            # 横向き: 肩の厚みは頭の高さより細く、胴は胸と腕で下へ広がるので、正面の幅の決まりでは肩が胸の下まで下がるか読めなかった
+            need = PROFILE_SHOULDER * H
+        else:
+            need = max(0.9 * H, min(SHOULDER_SHARE * widest, SHOULDER_WIDE * H, neck_w + SHOULDER_OVER_NECK * H))
+        pick = next((b for b in band if b[0] >= chin + NECK * H and b[2] >= need), None)
+        if pick is not None:
+            break
     if pick is None:
         return None
     sh_y, sh_run = pick[0], pick[1]
@@ -1850,18 +1986,31 @@ def mask_frame(base, frame):
     hip_y = min(hip_y, h - 1.0)
     hrun = _run_at(m[int(hip_y)], int(round(cx)))
     hip_half = 0.45 * H
-    if hrun is not None and hrun[1] - hrun[0] <= BODY_WIDE * H:
+    # 頭の HIP_WIDE 倍より広く、真ん中が体の真ん中から外れた行は、片側に背景の影・下げた布・手がつながっている。
+    # その幅からは腰と中心線を測らない（手の外に腰の印が出た）
+    def joined(run, x):
+        return run[1] - run[0] >= HIP_WIDE * H and abs((run[0] + run[1]) / 2 - x) > 0.35 * H
+    hands_on = hrun is not None and joined(hrun, cx)
+    if hrun is not None and hrun[1] - hrun[0] <= BODY_WIDE * H and not hands_on:
         hip_half = min(max((hrun[1] - hrun[0]) / 2 - 0.35 * H, 0.3 * H), 0.75 * H)
     # 中心線
     center = []
     x = cx
     for y in np.linspace(chin, hip_y, 7):
         run = _run_at(body[int(min(h - 1, y))], int(round(x)))
-        if run is not None and run[1] - run[0] <= BODY_WIDE * H:
+        if run is not None and run[1] - run[0] <= BODY_WIDE * H and not (hands_on and joined(run, cx)):
             mx = (run[0] + run[1]) / 2
             if abs(mx - x) <= 0.35 * H:
                 x = mx
         center.append((float(x), float(y)))
+    if hair_c is not None and center[0][1] < sh_y:
+        # 首の行の横に垂れた髪（ポニーテール）まで区間に入ると、線が首で髪の側へ折れる。髪を外した首の区間の真ん中が、
+        # すぐ下の胴の真ん中に近ければ、そちらを首にする
+        cy_ = int(center[0][1])
+        bare_ = _run_at(body[cy_] & (np.abs(pxa[cy_] - hair_c).max(-1) >= HAIR_NEAR), int(round(cx)))
+        if bare_ is not None and bare_[1] - bare_[0] >= NECK_WIDE * H \
+                and abs((bare_[0] + bare_[1]) / 2 - center[1][0]) < abs(center[0][0] - center[1][0]):
+            center[0] = ((bare_[0] + bare_[1]) / 2, center[0][1])
     hx = center[-1][0]
     hips = {"右": (hx - hip_half, float(hip_y)), "左": (hx + hip_half, float(hip_y))}
     hip_marks = hips
@@ -2039,6 +2188,7 @@ def mask_frame(base, frame):
     except Exception as e:   # noqa: BLE001  たどれなければ腕の印を引かない（あることにしない）。訳は測った出どころに残す
         arms, chains = {}, {}
         src["腕"] = f"読めない（{type(e).__name__}: {e}）"
+    shirt = _color_at(base, center[3][0], center[3][1], H)   # 胴の真ん中の服の色
     hair = _color_at(base, nose_x, t + 0.1 * H, H)
     if hair is not None:   # 頭のてっぺんが肌の色（禿げた頭・肌の色の帽子）なら、髪の色で腕を見分けない（肌の腕を消さない）
         from PIL import Image as _Image
@@ -2046,11 +2196,16 @@ def mask_frame(base, frame):
         if _fg.skin(_Image.new("RGB", (1, 1), tuple(int(v) for v in hair)))[0, 0] or skin[int(min(h - 1, t + 0.1 * H)), int(min(w - 1, max(0, nose_x)))]:
             hair = None
     for side, s in (("right", "右"), ("left", "左")):
+        short = None
         if side in arms and s in traced and knees[s] is not None and arms[side][1][1] > hip_y + HAND_LOW * (knees[s][1] - hip_y) \
                 and abs(arms[side][1][0] - knees[s][0]) < 0.5 * H and not seated:
             # 手首が膝の近く: 手の触れた腿へ乗り移り、脚の縁を腕とたどった。肌の細い所でたどり直す
             del arms[side]
             src["腕の脚"] = "leg"
+        if side in arms and chains.get(side) and chains[side][0][1] > hip_y + ARM_LATE * H:
+            # たどり始めが腰よりずっと下: 胴の前で腕を組んだ人の、尻と腿の間の切れ目を腕とたどった。肌の塊でたどり直す
+            del arms[side]
+            src["腕の始まり"] = "late"
         if side in arms and hair is not None and all(
                 (c := _color_at(base, p[0], p[1], H)) is not None and float(abs(c - hair).max()) < HAIR_NEAR for p in arms[side]):
             # 肘も手首も髪の色の上: 肩の下に垂れた髪の束を腕とたどった（腕を上げた伸びの手本で、上げた腕の下の髪に印が出た）
@@ -2097,6 +2252,12 @@ def mask_frame(base, frame):
                 # 前は「肘の色と違う」で捨て、手首の箱に黒い短パンが入った白いパーカーの人の左腕まで捨てた
                 del arms[side]
                 src["腕の影"] = "shadow"
+        if side in arms and arms[side][1][1] - shoulders[s][1] > 0.5 * H and chains.get(side) \
+                and chains[side][-1][1] - chains[side][0][1] >= FORE_SPAN * H \
+                and math.dist(shoulders[s], arms[side][0]) + math.dist(*arms[side]) < figure_guess.ARM_LEAST * H:
+            # 下ろした腕が、肩から指先までの長さに足りない: 袖や腰に触れてすき間の切れた前腕の途中で止まった。肌の塊でたどり直す
+            short = arms.pop(side)
+            src["腕の長さ"] = "short"
         if side in arms:
             elbows[s], wrists[s] = (float(arms[side][0][0]), float(arms[side][0][1])), (float(arms[side][1][0]), float(arms[side][1][1]))
             src["腕"] = "mask"
@@ -2132,6 +2293,20 @@ def mask_frame(base, frame):
                         wr_ = _top_edge_wrist(m, el_, FORE_RATIO * math.dist(shoulders[s], el_), 1 if el_[0] >= shoulders[s][0] else -1, H)
                     got_ = (el_, wr_)
                     src["腕の帯"] = "band"
+                if got_ is not None and got_[1] is not None and shirt is not None and (cw_ := _color_at(base, *got_[1], H)) is not None \
+                        and float(np.abs(cw_ - shirt).max()) <= HAIR_NEAR and not skin[int(got_[1][1]), int(got_[1][0])] \
+                        and (rw_ := _run_at(m[int(got_[1][1])], int(got_[1][0]))) is not None and rw_[0] <= cx <= rw_[1]:
+                    # 肌の色で読めない人（灰の肌）で、手首が胴の服の色の上: 胴の縁の細い所を腕とたどった。印を置かない
+                    got_ = None
+                    src["腕の服"] = "shirt"
+                if got_ is not None and got_[0] is not None and x0 - 0.05 * H <= got_[0][0] <= x1 + 0.05 * H \
+                        and t - 0.05 * H <= got_[0][1] <= chin + 0.05 * H and (got_[1] is None or got_[1][1] >= t):
+                    # 肘が頭の上: 肌でたどれず、首から顔と髪の縁の細い所を腕とたどった（振り返った立ち姿）。
+                    # 手首が頭のてっぺんより上なら、頭の横へ上げた腕（伸びの手本）なので残す
+                    got_ = None
+                    src["腕の頭"] = "head"
+                if got_ is None and short is not None and not skin[int(min(h - 1, short[1][1])), int(min(w - 1, short[1][0]))]:
+                    got_ = short   # 籠手や袖で肌の見えない腕は、肌ではたどり直せない: すき間からたどった腕を残す
                 if got_ is not None:
                     elbows[s], wrists[s] = got_
                     src["腕"] = "thin"
@@ -2154,9 +2329,14 @@ def mask_frame(base, frame):
             # 肘も手首も肩の高さで、手首が両肩の間: 腕ではなく、襟から見える首の肌をたどった。印を置かない（あることにしない）
             elbows[s] = wrists[s] = None
             src["腕の首"] = "neck"
+        if elbows[s] is not None and wrists[s] is None and abs(elbows[s][1] - shoulders[s][1]) < 0.5 * H \
+                and abs(elbows[s][0] - cx) < 0.5 * abs(shoulders[s][0] - cx):
+            elbows[s] = None   # 上腕だけの腕が首の前: 襟をたどった
+            src["腕の首"] = "neck"
         if elbows[s] is not None and wrists[s] is not None:
             elbows[s] = _straight_elbow(shoulders[s], elbows[s], wrists[s], H,
                                         lambda x_, y_: 0 <= int(y_) < h and 0 <= int(x_) < w and bool(m[int(y_), int(x_)]))
+            elbows[s], wrists[s] = _checked_arm(m, shoulders[s], elbows[s], wrists[s], H, hip_y)
     src["points"] = "mask"
     return {"kind": "figure", "size": (w, h), "head_box": (float(x0), float(t), float(x1), float(chin)), "head_h": H,
             "head_w": float(x1 - x0), "eye_y": float(eye_y), "nose_x": float(nose_x), "shoulders": shoulders, "hips": hip_marks,
