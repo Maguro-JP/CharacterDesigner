@@ -538,6 +538,7 @@ HEAD_SHAPE = (0.5, 1.45)  # 背景のある絵で頭とみる枠の幅 ÷ 高さ
 BEHIND_WIDE = 2.0         # 顎の下の主役の形がこの倍（頭の幅の）より広ければ、背景とつながっているとみる（私の推測）
 BEHIND_SHARE = 0.6        # それが続く行の割合（同じ 46 枚で、頭の合った物のうち、人物だけの形は 0.41 まで、背景の入った形は 0.71 から）
 EYES_FACE = (1.05, 0.5, 1.1)   # 目の間の長さを 1 とした、顔の幅の半分・目から顔の肌の上の端・目から顎（背景のある絵の顔で 0.95〜1.14。私の推測）
+KNEE_DOWN = 0.3           # 膝は腰より、頭の高さのこの割合は下にある（私の推測）
 EYES_TRIES = 3            # 目の対から頭を測り直す回数の上限（1 回ごとに人物の形を分け直すので、待たせない）
 SHAPE_VIEW = 768          # 人物の形を分け直すときの、絵の長い辺（画素）。大きい絵で画面を待たせない
 SHAPE_FLAT = 6            # 色の段差とみない、隣の画素との差（ぼかしたあと。私の推測）
@@ -2584,41 +2585,79 @@ def _on_person(base, frame, mf):
     背景の壁や床が肌や服と同じ色だと、主役の形に背景が入り、頭も肩も背景の上で測れてしまう（橙色の壁の部屋で、絵の左上の壁に
     骨組みを引いた）。頭は、確かめた顔（sure_face か、頭の候補の中の目の対）に合う物だけを引く。主役の形が背景とつながって
     いれば、人物の形を分け直して（person_shape）、その上にある線だけを残す"""
-    from atelier.person import figure_guess
+    from atelier.person import body_frame, figure_guess
     if figure_guess.on_paper(base):
         return mf, ""
     mask = frame.get("mask") if frame.get("kind") == "figure" else frame.get("subject")
     sure, why = figure_guess.sure_face(base, mask)
+    unsure = sure is None
+    if unsure:   # 目印の形と、見当の点を作った形（figure_guess.points）は違うことがある。点の元の顔でも確かめる
+        w, h = base.size
+        sure, why = figure_guess.sure_face(base, body_frame.local_mask(base, w * 0.05, w * 0.95, 0, h))
     face = None if sure is None else sure[0]
     part = "主役の形が背景とつながっていて、測れない線があります"
     if mf is not None and _head_fits(mf["head_box"], face):
         if not _joined_behind(base, mask, mf["head_box"]):
-            return mf, ""
+            return (_legs_down(mf) if unsure else mf), ""   # 目印の形で顔を確かめられない絵は、脚も背景をたどりやすい
         if face is not None:   # 頭は合っているので、時間の掛かる候補の測り直しは要らない
             return _only_on(person_shape(base, mf["head_box"]), mf), part
     others, heads = _candidates(base, mf)
-    if sure is not None:
-        side = 0.1 * (face[2] - face[0])
-        found = _around_face(base, mf, others, heads, [face], [(face[0] - side, sure[1], face[2] + side, face[3])])
-        if found is not None:
+
+    def told(found):
+        """体の形が背景とつながっていない絵では、合っていた骨組みの体を削らない（人物の形は裾や袖口で切れるので、脚まで消える）"""
+        if mf is None or _joined_behind(base, mask, found["head_box"]):
             return found, part
-        if frame.get("kind") == "figure" and _head_fits(measured_head(base, frame)[0], face):
+        if found["head_box"] == mf["head_box"]:
+            return mf, ""
+        if _stands_under(mf, found["head_box"]):   # 頭だけが髪や額の上へ外れていた
+            return {**mf, **{k: found[k] for k in ("head_box", "head_h", "head_w", "eye_y", "nose_x") if k in found}}, ""
+        return found, part
+    if sure is not None:
+        guessed = frame.get("kind") == "figure" and _head_fits(measured_head(base, frame)[0], face)
+        if mf is None and guessed:
+            return frame, ""   # 合っている見当の頭を、背景の混ざった形から測った横に広い頭に替えない
+        side = 0.1 * (face[2] - face[0])
+        found = _around_face(base, mf, others, heads, [(face, max((math.dist(*e) for e in figure_guess.eyes_in(base, face)), default=None))], [(face[0] - side, sure[1], face[2] + side, face[3])])
+        if found is not None:
+            return told(found)
+        if guessed:
             return frame, ""   # 主役の形から測れなくても、確かめた顔の上に見当の目印の頭が乗っていれば、頭だけを引く
     # 肌では顔が読めないか、読んだ所（お腹や手のこともある）に頭が無い: 頭の候補の中の目で見る
-    faces = [_face_of_eyes(e) for box in heads for e in figure_guess.eyes_in(base, box)]
-    apart = [f for i, f in enumerate(faces) if all(math.dist(f[:2], e[:2]) > 0.25 * (f[2] - f[0]) for e in faces[:i])]   # 同じ所の顔から 2 度測らない
+    faces = [(_face_of_eyes(e), math.dist(*e)) for box in heads for e in figure_guess.eyes_in(base, box)]
+    boxes = [f for f, _ in faces]
+    apart = [f for i, f in enumerate(boxes) if all(math.dist(f[:2], e[:2]) > 0.25 * (f[2] - f[0]) for e in boxes[:i])]   # 同じ所の顔から 2 度測らない
     found = _around_face(base, mf, others, heads, faces, [(f[0], f[1] - 0.35 * (f[3] - f[1]), f[2], f[3]) for f in apart[:EYES_TRIES]])
     if found is not None:
-        return found, part
+        return told(found)
     return None, why or "主役の形から測った頭が、顔の位置に合いません"
 
 
+def _stands_under(mf, head) -> bool:
+    """骨組み mf の体が、頭の枠 head の下に立っているか: 肩が顎のすぐ下で頭の真ん中を挟み、両脚を足首までたどれている"""
+    x0, t, x1, chin = head
+    right, left = mf["shoulders"]["右"], mf["shoulders"]["左"]
+    if right is None or left is None or not all(mf[k][s] is not None for k in ("hips", "knees", "ankles") for s in ("右", "左")):
+        return False
+    return right[0] < (x0 + x1) / 2 < left[0] and 0 <= (right[1] + left[1]) / 2 - chin <= chin - t
+
+
+def _legs_down(mf):
+    """膝が腰とほとんど同じ高さの脚を外した骨組み（机やカウンターの縁を脚とたどった物）"""
+    low = KNEE_DOWN * (mf["head_box"][3] - mf["head_box"][1])
+    out = {**mf, "knees": dict(mf["knees"]), "ankles": dict(mf["ankles"])}
+    for s in ("右", "左"):
+        hip, knee = mf["hips"][s], mf["knees"][s]
+        if hip is not None and knee is not None and knee[1] - hip[1] < low:
+            out["knees"][s] = out["ankles"][s] = None
+    return out
+
+
 def _around_face(base, mf, others, heads, faces, seeds):
-    """顔の枠 faces（確かな順）に合う骨組み。骨組み mf の頭が一番確かな顔に合えば mf を、合わなければ頭の見当 seeds から人物の形を
+    """顔 faces（(枠, 目の間の長さか None) の確かな順）に合う骨組み。骨組み mf の頭が一番確かな顔に合えば mf を、合わなければ頭の見当 seeds から人物の形を
     分け直して測った頭と肩を、人物の形の上にある線だけにして返す（こちらの頭は、faces のどれかに合えばよい）。それも合わなければ
     ほかの候補 others を同じように見て、無ければ None。目に似た対はほかにもあるので、顔だけでは引かず、形から別に測った頭と合うことを求める"""
     def as_is(mfs):
-        fit = next((c for c in mfs if faces and _head_fits(c["head_box"], faces[0])), None)
+        fit = next((c for c in mfs if faces and _fits_eyes(c["head_box"], *faces[0])), None)
         return None if fit is None else _only_on(person_shape(base, fit["head_box"]), fit)
     found = as_is([] if mf is None else [mf])
     if found is not None:
@@ -2627,14 +2666,21 @@ def _around_face(base, mf, others, heads, faces, seeds):
     def seen(f):   # 顔が、頭の候補のどれかの中にある
         x, y = (f[0] + f[2]) / 2, (f[1] + f[3]) / 2
         return any(b[0] <= x <= b[2] and b[1] <= y <= b[3] for b in heads)
-    held = [f for f in faces if seen(f)]
+    held = [(f, d) for f, d in faces if seen(f)]
     for seed in seeds if held else ():
         shape = person_shape(base, seed)
         again = mask_frame(_on_white(base, shape), {"kind": "figure", "mask": shape, "measured": {"points": "guess"}})
-        if again is not None and any(_head_fits(again["head_box"], f) for f in held):
+        if again is not None and any(_fits_eyes(again["head_box"], f, d) for f, d in held):
             # 分け直した形は裾や袖口で切れるので、腰から下と腕はこの形から測らない
             return {**_only_on(shape, again), **{k: {"右": None, "左": None} for k in ("hips", "elbows", "wrists", "knees", "ankles")}}
     return as_is(others)   # 背景の混ざった形から測った頭は広くなりやすいので、最後に見る
+
+
+def _fits_eyes(head, face, apart) -> bool:
+    """頭の枠 head が顔の枠 face に合い、目の間の長さ apart に対して高すぎないか（髪に背景の屋根や看板がつながった形を頭にしない）。
+    apart が None なら（顔の中の目が読めない）、高さは見ない"""
+    from atelier.person import figure_guess
+    return _head_fits(head, face) and (apart is None or head[3] - head[1] <= figure_guess.HEAD_PER_EYES * apart)
 
 
 def _on_white(base, shape):

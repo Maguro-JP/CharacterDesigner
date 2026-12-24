@@ -81,6 +81,14 @@ class BackgroundIsNotThePerson(unittest.TestCase):
             xs = [p[0] for s in lines if s["what"] == "肩の線" for p in s["points"]]
             self.assertTrue(body[0] <= min(xs) and max(xs) <= body[1], (name, min(xs), max(xs)))
 
+    def test_lines_that_fit_the_body_stay(self):
+        """合っていた体の線まで消さない・外れた線に置き換えない。目の読みにくい顔（前髪の影、暗い肌）の 2 枚"""
+        for path, eyes, body in (("2026-10-17/r1-bartender/r1-bartender-s8.jpg", (254, 98, 298, 102), {"肩の線", "腰の線", "右腕の軸"}),
+                                 ("2026-10-18/r5-swim-red/r5-swim-red-s307.jpg", (293, 136, 321, 141), {"肩の線", "中心線", "左腕の軸"})):
+            lines, _record = drawn(Image.open(HERE / path).convert("RGB"))
+            self.on_the_eyes(lines, eyes, path)
+            self.assertLessEqual(body, of_person(lines), path)
+
     def test_a_person_apart_from_the_background_keeps_the_skeleton(self):
         """色の変わる床でも人物の形を背景と分けられる絵は、骨組みを引く。腕を上げた人の頭は、腕ではなく顔に乗る"""
         picture = Image.open(HERE / "2026-10-18/stage1-tee/stage1-tee-armsup-s11.jpg").convert("RGB")

@@ -43,8 +43,10 @@ HAIR_SHARE = 0.75         # 顔の上と左右の帯のうち、肌でない画�
 HAIR_DARK = 60            # 目の読めない顔で、囲む髪が顔の肌より暗い差の下限（私の推測）
 EYES_VIEW = 160           # 候補の頭の中の目を探すときの、頭の大きさ（画素。絵の大きさで測りが変わらないように揃える）
 EYES_HOLE = 28            # 目とみる暗い所の、縦にも横にも囲む明るさとの差の下限（私の推測）
+EYES_HOLE_SHARE = 0.14    # 暗い肌では、囲む明るさのこの割合まで下げる（明るい肌の 200 で EYES_HOLE と同じになる値）
 EYES_TONE = 48            # 目の間・頬・鼻の下の色のそろい（顔の肌は 1 色に近い。私の推測）
 EYES_DARK = 70            # 目の、顔の肌より暗い差の下限（背景のある絵 46 枚の候補の頭で、本物の目は 74 から、外れた対は 56 まで）
+HEAD_PER_EYES = 4.0       # 頭の高さの上限（目の間の長さの倍。合った頭は絵で 2.5〜3.1、実写の人で 3.7 まで、上の灯りや屋根まで頭に入った絵は 4.1 から）
 HEAD_PER_FACE = (1.05, 1.5)   # 頭の高さ（髪を含む）は顔の肌の高さのこの範囲（前髪で顔の上が隠れる分。私の推測）
 
 
@@ -295,11 +297,14 @@ def eyes_in(image, box):
     if min(W, H) < 8:
         return []
     side = float(min(max(W, H), 1.6 * min(W, H)))   # 横に広く測れた枠は、中の頭が枠より小さい
-    found = [e for size in sorted({float(max(W, H)), side, 1.6 * side}) if (e := _eyes_at(image, box, size)) is not None]
+    sizes = sorted({float(max(W, H)), side, 1.6 * side})
+    found = [e for size in sizes if (e := _eyes_at(image, box, size)) is not None]
+    if not found:   # 影の中や暗い肌では、同じ目でも明るさの差が小さい。明るい肌で下げると目が前髪とつながるので、読めないときだけ
+        found = [e for size in sizes if (e := _eyes_at(image, box, size, EYES_HOLE_SHARE)) is not None]
     return [e[2:] for e in sorted(found, key=lambda e: e[1])]
 
 
-def _eyes_at(image, box, size):
+def _eyes_at(image, box, size, share=1.0):
     """頭の大きさを size とみたときの (同じ大きさの中の外れの点, 色と傾きの外れの点, 左の目, 右の目)"""
     from PIL import Image
     from scipy import ndimage
@@ -322,8 +327,9 @@ def _eyes_at(image, box, size):
         return np.median(px[y - r:y + r + 1, x - r:x + r + 1].reshape(-1, 3), 0)
     best = None
     for reach in (25, 37, 51):
-        hole = np.minimum(ndimage.grey_closing(lum, size=(1, reach)), ndimage.grey_closing(lum, size=(reach, 1))) - lum
-        lab, _n = ndimage.label(ndimage.binary_opening(hole > EYES_HOLE, np.ones((3, 3))))
+        around = np.minimum(ndimage.grey_closing(lum, size=(1, reach)), ndimage.grey_closing(lum, size=(reach, 1)))
+        deep = np.minimum(EYES_HOLE, share * around)
+        lab, _n = ndimage.label(ndimage.binary_opening(around - lum > deep, np.ones((3, 3))))
         spots = []
         for i, sl in enumerate(ndimage.find_objects(lab), 1):
             ys, xs = np.nonzero(lab[sl] == i)
@@ -364,9 +370,10 @@ def on_paper(image) -> bool:
 def sure_face(image, mask=None):
     """背景のある絵の、人物の顔と確かめられた肌の塊。返すのは (face と同じ形の答え, "") か (None, 確かめられなかった訳)。
     壁・灯り・看板・手も肌と同じ色なので、一番上の大きな塊（face）を顔とみると、骨組みを背景の上に引いた。顔とみるのは
-    絵の上と左右の縁（背景）につながっていない塊で、次のどちらかの物だけ:
+    絵の上と左右の縁（背景）につながっていない塊で、次のどれかの物だけ:
     - 目の対（同じ高さに並んだ 2 つの暗い所）があり、上と少なくとも片側を同じ色（髪か帽子）が囲む。いくつもあれば一番広い塊
-    - 目は読めないが、face の選んだ塊の上と両側を、背景と違う暗い同じ色（髪）が囲む（前髪や影で目が肌と分かれない顔）"""
+    - 目は読めないが、face の選んだ塊の上と両側を、背景と違う暗い同じ色（髪）が囲む（前髪や影で目が肌と分かれない顔）
+    - face の選んだ塊の上に、明るさの穴で読んだ目の対（eyes_in）が乗っている"""
     from scipy import ndimage
     image = image.convert("RGB")
     w, h = image.size
@@ -406,6 +413,12 @@ def sure_face(image, mask=None):
         own = lum[y0:chin, x0:x1][sk[y0:chin, x0:x1]]
         dark = float(np.median(own)) - float(np.median([c @ np.array([0.299, 0.587, 0.114]) for c in around])) if own.size else 0.0
         if dark >= HAIR_DARK and float(np.abs(around[0] - back).max()) > HAIR_COLOR:
+            return got, ""
+    # 白い髪や青い光の顔は、囲む髪の暗さでも、塊の中の穴でも読めない。頭の枠の中の目の対が、この肌の上に乗っていれば顔とみる
+    # （見当の点を捨てて崩れた形から測り直すと、合っていた腕と脚まで外れた）。腕や手の肌では、目に似た対は肌の枠の外に出る
+    for (ax, ay), (bx, by) in eyes_in(image, (x0, got[1], x1, chin)):
+        if abs((ax + bx) / 2 - (x0 + x1) / 2) <= 0.25 * (x1 - x0) and 0 <= (ay + by) / 2 - y0 <= 0.75 * (chin - y0) \
+                and chin - got[1] <= HEAD_PER_EYES * float(np.hypot(bx - ax, by - ay)):
             return got, ""
     return None, "顔の肌とみた塊に、目の対も、囲む髪もありません"
 
