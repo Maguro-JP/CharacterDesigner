@@ -41,6 +41,10 @@ EYE_ROWS = (0.05, 0.6)    # 目の高さ（顔の肌の上の端 0、顎 1）。
 EYE_APART = (0.2, 0.75)   # 左右の目の間（顔の肌の幅の倍。私の推測）
 HAIR_SHARE = 0.75         # 顔の上と左右の帯のうち、肌でない画素がこれより多ければ、髪か帽子が囲んでいるとみる（私の推測）
 HAIR_DARK = 60            # 目の読めない顔で、囲む髪が顔の肌より暗い差の下限（私の推測）
+EYES_VIEW = 160           # 候補の頭の中の目を探すときの、頭の大きさ（画素。絵の大きさで測りが変わらないように揃える）
+EYES_HOLE = 28            # 目とみる暗い所の、縦にも横にも囲む明るさとの差の下限（私の推測）
+EYES_TONE = 48            # 目の間・頬・鼻の下の色のそろい（顔の肌は 1 色に近い。私の推測）
+EYES_DARK = 70            # 目の、顔の肌より暗い差の下限（背景のある絵 46 枚の候補の頭で、本物の目は 74 から、外れた対は 56 まで）
 HEAD_PER_FACE = (1.05, 1.5)   # 頭の高さ（髪を含む）は顔の肌の高さのこの範囲（前髪で顔の上が隠れる分。私の推測）
 
 
@@ -281,6 +285,73 @@ def _hair_around(px, sk, box):
         out.append(np.median(px[ya:yb, xa:xb][free], axis=0) if free.size and free.mean() >= HAIR_SHARE else None)
     top = out[0]
     return out, 0 if top is None else sum(c is not None and float(np.abs(c - top).max()) <= HAIR_COLOR for c in out[1:])
+
+
+def eyes_in(image, box):
+    """頭の候補の枠 box の中の目の対 ((左の x, y), (右の x, y)) を、色と傾きの外れの小さい順に並べた物。無ければ空。
+    肌の色は使わない（影の中や青い光の顔、首や壁とつながった顔は、肌の塊として読めない）。縦にも横にも明るい所に囲まれた
+    暗い所が 2 つ並び、間・頬・鼻の下の色がそろう所を目とみる。似た物は絵のほかの所にもあるので、頭の候補の枠の中でだけ使う"""
+    W, H = box[2] - box[0], box[3] - box[1]
+    if min(W, H) < 8:
+        return []
+    side = float(min(max(W, H), 1.6 * min(W, H)))   # 横に広く測れた枠は、中の頭が枠より小さい
+    found = [e for size in sorted({float(max(W, H)), side, 1.6 * side}) if (e := _eyes_at(image, box, size)) is not None]
+    return [e[2:] for e in sorted(found, key=lambda e: e[1])]
+
+
+def _eyes_at(image, box, size):
+    """頭の大きさを size とみたときの (同じ大きさの中の外れの点, 色と傾きの外れの点, 左の目, 右の目)"""
+    from PIL import Image
+    from scipy import ndimage
+    w, h = image.size
+    x0, t, x1, chin = box
+    a = (max(0, int(x0 - 0.2 * size)), max(0, int(t - 0.2 * size)), min(w, int(x1 + 0.2 * size)), min(h, int(chin + 0.5 * size)))
+    k = EYES_VIEW / size
+    if a[2] - a[0] < 4 or a[3] - a[1] < 4:
+        return None
+    view = image.convert("RGB").crop(a).resize((max(8, int((a[2] - a[0]) * k)), max(8, int((a[3] - a[1]) * k))), Image.BICUBIC)
+    grey = np.array([0.299, 0.587, 0.114])
+    px = np.asarray(view, float)
+    lum = ndimage.gaussian_filter(px @ grey, 1.2)
+    px = ndimage.gaussian_filter(px, (1.5, 1.5, 0))
+
+    def tone(mx, my, d, lean, u, v):   # 目の真ん中から、両目の間 d を 1 とした (u, v) の所の色
+        x, y, r = int(mx + u * d - v * d * lean), int(my + v * d + u * d * lean), max(2, int(0.07 * d))
+        if not (r <= x < lum.shape[1] - r and r <= y < lum.shape[0] - r):
+            return None
+        return np.median(px[y - r:y + r + 1, x - r:x + r + 1].reshape(-1, 3), 0)
+    best = None
+    for reach in (25, 37, 51):
+        hole = np.minimum(ndimage.grey_closing(lum, size=(1, reach)), ndimage.grey_closing(lum, size=(reach, 1))) - lum
+        lab, _n = ndimage.label(ndimage.binary_opening(hole > EYES_HOLE, np.ones((3, 3))))
+        spots = []
+        for i, sl in enumerate(ndimage.find_objects(lab), 1):
+            ys, xs = np.nonzero(lab[sl] == i)
+            tall, wide = sl[0].stop - sl[0].start, sl[1].stop - sl[1].start
+            if len(ys) >= max(60, 0.3 * wide * tall) and 8 <= wide <= 60 and 5 <= tall <= 45 and 0.6 <= wide / tall <= 5:
+                spots.append((sl[1].start + xs.mean(), sl[0].start + ys.mean(), wide, len(ys)))
+        for p in spots:
+            for q in spots:
+                d, even = q[0] - p[0], min(p[3], q[3]) / max(p[3], q[3])
+                if not 26 <= d <= 110 or not 0.65 * (p[2] + q[2]) <= d <= 2.1 * (p[2] + q[2]) or abs(q[1] - p[1]) > 0.5 * d or even < 0.4:
+                    continue
+                mx, my, lean = (p[0] + q[0]) / 2, (p[1] + q[1]) / 2, (q[1] - p[1]) / d
+                left, right = ((e[0] / k + a[0], e[1] / k + a[1]) for e in (p, q))
+                if left[0] < x0 - 0.05 * (x1 - x0) or right[0] > x1 + 0.05 * (x1 - x0) \
+                        or not t - 0.1 * (chin - t) <= my / k + a[1] <= chin + 0.05 * (chin - t):
+                    continue
+                skin_at = [tone(mx, my, d, lean, u, v) for u, v in ((0, 0.05), (0, 0.35), (-0.38, 0.5), (0.38, 0.5), (0, 0.62))]
+                eyes = [tone(mx, my, d, lean, u, 0) for u in (-0.5, 0.5)]
+                if any(c is None for c in skin_at + eyes):
+                    continue
+                own = np.median(skin_at, 0)
+                off = sorted(float(np.abs(c - own).max()) for c in skin_at)[3]   # 1 か所は、鼻の影や前髪が掛かってよい
+                if off > EYES_TONE or float(own @ grey) - max(float(c @ grey) for c in eyes) < EYES_DARK:
+                    continue
+                score = off + 60 * abs(lean) + 40 * (1 - even)
+                if best is None or score < best[0]:
+                    best = (score, off + 60 * abs(lean), left, right)
+    return best
 
 
 def on_paper(image) -> bool:
