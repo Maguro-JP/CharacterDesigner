@@ -147,7 +147,8 @@ def measure(image, points):
     if found is None:
         return None
     # 見つけた瞳の中心から、もう一度測る（点のずれた向きによらず、同じ形になる）
-    return [_eye(rgb, e, sought) for e in _wider(_pair(lab, [_place(e, *e["iris"][:2]) for e in found]) or found, sought)]
+    from atelier.person import eye_strokes
+    return eye_strokes.with_inside(rgb, [_eye(rgb, e, sought) for e in _wider(_pair(lab, [_place(e, *e["iris"][:2]) for e in found]) or found, sought)])
 
 
 def _wider(eyes, sought=False):
