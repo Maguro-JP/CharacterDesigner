@@ -46,6 +46,10 @@ EYES_HOLE = 28            # 目とみる暗い所の、縦にも横にも囲む�
 EYES_HOLE_SHARE = 0.14    # 暗い肌では、囲む明るさのこの割合まで下げる（明るい肌の 200 で EYES_HOLE と同じになる値）
 EYES_TONE = 48            # 目の間・頬・鼻の下の色のそろい（顔の肌は 1 色に近い。私の推測）
 EYES_DARK = 70            # 目の、顔の肌より暗い差の下限（背景のある絵 46 枚の候補の頭で、本物の目は 74 から、外れた対は 56 まで）
+EYES_SIZES = (0.09, 0.13, 0.19, 0.27, 0.4, 0.58)   # 絵の全体で目を探すときの、頭の大きさの見当（絵の高さの倍）
+EYES_WARM = 10            # 絵の全体で探すときの、肌の赤と青の差の下限（青い光の顔はここでは読まない。私の推測）
+EYES_LOW = 0.65           # 絵の全体で探すときの、目の一番低い所（絵の高さの倍。私の推測）
+EYES_SURE = 15.0          # 絵の全体で探した対を、それだけで目とみる外れの点の上限（背景のある絵 188 枚で、15 までの 113 枚のうち外れは 5 枚）
 HEAD_PER_EYES = 4.0       # 頭の高さの上限（目の間の長さの倍。合った頭は絵で 2.5〜3.1、実写の人で 3.7 まで、上の灯りや屋根まで頭に入った絵は 4.1 から）
 HEAD_PER_FACE = (1.05, 1.5)   # 頭の高さ（髪を含む）は顔の肌の高さのこの範囲（前髪で顔の上が隠れる分。私の推測）
 
@@ -305,7 +309,30 @@ def eyes_in(image, box):
 
 
 def _eyes_at(image, box, size, share=1.0):
-    """頭の大きさを size とみたときの (同じ大きさの中の外れの点, 色と傾きの外れの点, 左の目, 右の目)"""
+    """頭の大きさを size とみたときの、枠 box の中で一番外れの小さい目の対 (外れの点, 色と傾きの外れの点, 左の目, 右の目)。無ければ None"""
+    return min((e[:4] for e in _pairs_at(image, box, size, share)), key=lambda e: e[0], default=None)
+
+
+def eyes_anywhere(image):
+    """絵の全体から探した、人の目の対 [(外れの点, (左の x, y), (右の x, y))]。外れの小さい順。頭の候補の枠がどれも外れた絵で使う。
+    枠の中だけで探す eyes_in と違い、手や服のしわにも似た物があるので、肌が暖かい色で、目が肌よりはっきり暗く、絵の上の方に
+    ある対ほど確かとみる。外れの点が EYES_SURE までの物は、ほかの手掛かりが無くても目とみてよい"""
+    w, h = image.size
+    found = []
+    for size in EYES_SIZES:
+        for off, _, left, right, own, deep in _pairs_at(image, (0, 0, w, h), size * h):
+            y = (left[1] + right[1]) / 2 / h
+            if own[0] >= own[1] >= own[2] - 8 and own[0] - own[2] >= EYES_WARM and y < EYES_LOW:
+                found.append((off - 0.2 * min(deep, 150.0) + 60 * y, left, right))
+    out = []
+    for e in sorted(found):
+        if all(max(math.dist(e[1], f[1]), math.dist(e[2], f[2])) > 0.3 * math.dist(e[1], e[2]) for f in out):
+            out.append(e)
+    return out
+
+
+def _pairs_at(image, box, size, share=1.0):
+    """頭の大きさを size とみたときの、枠 box の中の目の対 [(外れの点, 色と傾きの外れの点, 左の目, 右の目, 肌の色, 目が肌より暗い差)]"""
     from PIL import Image
     from scipy import ndimage
     w, h = image.size
@@ -313,7 +340,7 @@ def _eyes_at(image, box, size, share=1.0):
     a = (max(0, int(x0 - 0.2 * size)), max(0, int(t - 0.2 * size)), min(w, int(x1 + 0.2 * size)), min(h, int(chin + 0.5 * size)))
     k = EYES_VIEW / size
     if a[2] - a[0] < 4 or a[3] - a[1] < 4:
-        return None
+        return []
     view = image.convert("RGB").crop(a).resize((max(8, int((a[2] - a[0]) * k)), max(8, int((a[3] - a[1]) * k))), Image.BICUBIC)
     grey = np.array([0.299, 0.587, 0.114])
     px = np.asarray(view, float)
@@ -325,7 +352,7 @@ def _eyes_at(image, box, size, share=1.0):
         if not (r <= x < lum.shape[1] - r and r <= y < lum.shape[0] - r):
             return None
         return np.median(px[y - r:y + r + 1, x - r:x + r + 1].reshape(-1, 3), 0)
-    best = None
+    out = []
     for reach in (25, 37, 51):
         around = np.minimum(ndimage.grey_closing(lum, size=(1, reach)), ndimage.grey_closing(lum, size=(reach, 1)))
         deep = np.minimum(EYES_HOLE, share * around)
@@ -352,12 +379,11 @@ def _eyes_at(image, box, size, share=1.0):
                     continue
                 own = np.median(skin_at, 0)
                 off = sorted(float(np.abs(c - own).max()) for c in skin_at)[3]   # 1 か所は、鼻の影や前髪が掛かってよい
-                if off > EYES_TONE or float(own @ grey) - max(float(c @ grey) for c in eyes) < EYES_DARK:
+                deep = float(own @ grey) - max(float(c @ grey) for c in eyes)
+                if off > EYES_TONE or deep < EYES_DARK:
                     continue
-                score = off + 60 * abs(lean) + 40 * (1 - even)
-                if best is None or score < best[0]:
-                    best = (score, off + 60 * abs(lean), left, right)
-    return best
+                out.append((off + 60 * abs(lean) + 40 * (1 - even), off + 60 * abs(lean), left, right, own, deep))
+    return out
 
 
 def on_paper(image) -> bool:
@@ -589,9 +615,9 @@ def trace_arms(image, mask, cx, half, sh_y, hip_y, H, bottom=None, on_leg=None, 
     return out
 
 
-def points(image, mask=None) -> dict:
+def points(image, mask=None, check=True) -> dict:
     """体の 17 点の見当 {名前: (x, y)}。頭（顔の肌）が読めなければ {}。腰より下が絵の外に切れていれば、
-    腰は絵の下の縁より下の見当になる（膝と足首は置かない）"""
+    腰は絵の下の縁より下の見当になる（膝と足首は置かない）。check が偽なら、背景のある絵でも顔を確かめない"""
     from atelier.ai import phase_tools as pt
     from atelier.person import body_frame as bf
     image = image.convert("RGB")
@@ -611,7 +637,7 @@ def points(image, mask=None) -> dict:
         sizes = np.sort(ndimage.sum(mask, lab, range(1, n + 1)))[::-1]
         if sizes[1] >= 0.3 * sizes[0]:
             return {}
-    got = face(image, mask) if paper else sure_face(image, mask)[0]
+    got = face(image, mask) if paper or not check else sure_face(image, mask)[0]
     if got is None:
         return {}
     (fx0, fy0, fx1, chin), top, _ = got

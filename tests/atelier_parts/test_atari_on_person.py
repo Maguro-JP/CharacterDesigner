@@ -58,13 +58,11 @@ class BackgroundIsNotThePerson(unittest.TestCase):
         self.assertTrue(1.5 <= (x1 - x0) / (eyes[2] - eyes[0]) <= 4, (path, x0, y0, x1, y1))
 
     def test_lamps_are_not_the_face(self):
-        """灯りが肌の色の絵 3 枚。頭は灯りではなく本当の顔に乗り、確かめられない絵は人物の線を引かずに訳を残す"""
-        for path, eyes in (("2026-10-18/r6-kimono/r6-kimono-s601.jpg", (248, 170, 272, 172)), ("2026-10-18/r5-dress/r5-dress-s201.jpg", (238, 116, 271, 116))):
+        """灯りが肌の色の絵 3 枚。頭は灯りではなく本当の顔に乗る"""
+        for path, eyes in (("2026-10-18/r6-kimono/r6-kimono-s601.jpg", (248, 170, 272, 172)), ("2026-10-18/r5-dress/r5-dress-s201.jpg", (238, 116, 271, 116)),
+                           ("2026-10-17/r2-bartender-scene/r2-bartender-scene-s23.jpg", (229, 180, 302, 181))):
             lines, _record = drawn(Image.open(HERE / path).convert("RGB"))
             self.on_the_eyes(lines, eyes, path)
-        lines, record = drawn(Image.open(HERE / "2026-10-17/r2-bartender-scene/r2-bartender-scene-s23.jpg").convert("RGB"))
-        self.assertEqual(of_person(lines), set())
-        self.assertIn("人物の骨組み", record["unread"])
 
     def test_the_head_stays_where_the_skin_does_not_tell_the_face(self):
         """影の中や青い光の顔、首や髪とつながった顔は、肌の塊では顔と読めない。目の対で確かめて、頭を顔の上に引く"""
@@ -140,6 +138,50 @@ class BackgroundIsNotThePerson(unittest.TestCase):
         self.assertLessEqual(HEAD | {"肩の線", "腰の線", "右脚の軸", "左脚の軸"}, {s["what"] for s in lines})
         x0, y0, x1, y1 = head_of(lines)
         self.assertTrue(x0 < 244 < x1 and y0 < 66 and 100 < y1 < 130, (x0, y0, x1, y1))
+
+    def test_the_head_fits_the_eyes_and_the_body(self):
+        """肌から読んだ頭が、全身・髪の外・上げた手まで広がる絵や、顔と確かめられずに捨てていた絵。目の対に釣り合う頭と体の線を引く"""
+        for name, eyes in (("stage1-swim-black/stage1-swim-black-sit-s11", (250, 130, 312, 160)), ("stage1-bikini-white/stage1-bikini-white-cowboy-s14", (204, 113, 250, 113)),
+                           ("stage1-swim-black/stage1-swim-black-armsup-s14", (234, 107, 270, 104)), ("r7-festival/r7-festival-s1207", (227, 131, 296, 120))):
+            lines, _record = drawn(Image.open(HERE / "2026-10-18" / f"{name}.jpg").convert("RGB"))
+            self.on_the_eyes(lines, eyes, name)
+            self.assertIn("中心線", of_person(lines), name)
+
+    def test_hips_and_legs_fit_the_length_of_the_body(self):
+        """腰を足首の高さに、膝を反対の腰の先に読んだ骨組み。釣り合う別の読み方の腰と脚を引き、無ければその脚を引かない"""
+        path = "2026-10-18/stage1-bikini-white/stage1-bikini-white-sit-s12.jpg"
+        lines, _record = drawn(Image.open(HERE / path).convert("RGB"))
+        for what, places in {"腰の線": ((174, 394), (377, 394)), "右脚の軸": ((174, 394), (72, 686)), "左脚の軸": ((377, 394), (134, 741))}.items():
+            self.ends(lines, what, places, path, 25)
+        lines, _record = drawn(Image.open(HERE.parent / "body/2026-10-25/r46/r46-front-real-s46000.jpg").convert("RGB").resize((525, 768), Image.LANCZOS))
+        self.assertLessEqual(HEAD | {"肩の線", "右腕の軸", "左腕の軸"}, of_person(lines))
+        self.assertNotIn("左脚の軸", of_person(lines))
+
+    def test_checks_do_not_drop_the_lines_that_fit(self):
+        """釣り合いの確かめが、合っている線まで外さない。全身の水着の低い腰、髪の影で目の読めない頭の下の腕、着物の腰、帽子の下の顔"""
+        day = HERE / "2026-10-18"
+        for path, what, places in ((day / "r5-swim-red/r5-swim-red-s307.jpg", "腰の線", ((271, 391), (336, 391))),
+                                   (day / "stage1-swim-black/stage1-swim-black-crouch-s14.jpg", "左腕の軸", ((374, 302), (355, 594))),
+                                   (day / "r6-kimono/r6-kimono-s606.jpg", "腰の線", ((231, 434), (270, 434)))):
+            lines, _record = drawn(Image.open(path).convert("RGB"))
+            self.ends(lines, what, places, path.name, 25)
+        lines, _record = drawn(Image.open(day / "r5-suit-man/r5-suit-man-s402.jpg").convert("RGB"))
+        x0, y0, x1, y1 = head_of(lines)
+        self.assertTrue(HEAD <= of_person(lines) and x0 < 273 < 298 < x1 and y0 < 150 < y1 and x1 - x0 < 110, (x0, y0, x1, y1))   # つばの下だけの小さい頭
+
+    def test_a_line_across_the_hem_is_not_the_hips(self):
+        """スカートとエプロンの裾（目で読んだ高さ）を、腰と読まない"""
+        for name, hem in (("r7-festival/r7-festival-s1207", 630), ("r7-sailor/r7-sailor-s908", 400)):
+            lines, _record = drawn(Image.open(HERE / "2026-10-18" / f"{name}.jpg").convert("RGB"))
+            hips = [s["points"][0][1] for s in lines if s["what"] == "腰の線"]
+            self.assertTrue(all(y < hem - 25 for y in hips), (name, hips))
+
+    def test_edges_of_the_person_are_not_lines_to_a_vanishing_point(self):
+        """広げた腕の縁と、大きく写った顔の髪や肩の縁。人物の縁を背景の奥へ向かう線と読んで、体や顔を横切る線を引かない"""
+        for path, size in ((HERE / "2026-10-18/stage1-bikini-white/stage1-bikini-white-armsup-s11.jpg", (512, 768)),
+                           (HERE.parent / "icon/2026-11-02/girl/girl-base-s11.jpg", (768, 768))):
+            lines, _record = drawn(Image.open(path).convert("RGB").resize(size, Image.LANCZOS))
+            self.assertNotIn("消失点への線", {s["what"] for s in lines}, path.name)
 
 
 if __name__ == "__main__":
