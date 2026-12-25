@@ -81,8 +81,16 @@ def main() -> int:
         # GitHub の MCP が使えないときのマージ（gh api の PUT pulls/<n>/merge）も同じに見る
         n, repo = api[3], f"{api[1]}/{api[2]}"
         sha = ci_state.merge_sha(cmd)
+        if ci_state.writes_before_merge(cmd):
+            print("push やほかの書き込みと、マージを 1 つのコマンドに並べない（判定のあとに先頭が変わり、通知の無い先頭がマージされる）。"
+                  "push は別のコマンドで行い、その先頭の通知を待ってから、マージだけのコマンドを出す（actions-watch）", file=sys.stderr)
+            return 2
     elif api and api[0] == "create_pull_request":
         return create_gate(d, f"{api[1]}/{api[2]}", cmd)
+    elif cmd and ci_state.vague_merge(cmd):
+        print("gh api のマージの行き先から、リポジトリと PR の番号を読めない。repos/<owner>/<repo>/pulls/<番号>/merge の形で、"
+              "owner と repo と番号をそのまま書く（{owner} や変数にしない。actions-watch）", file=sys.stderr)
+        return 2
     else:
         return 0
     path = d.get("transcript_path")
@@ -106,19 +114,26 @@ def main() -> int:
         return 2
     no_actions = ci_state.says_no_actions(st, int(n))
     last = {} if no_actions else ci_state.latest(st, int(n), repo)
-    if no_actions or (last and last["status"] == "通った" and not last.get("stale")) or ci_state.checks_clear(st, int(n), repo, sha):
+    other = bool(last) and ci_state.other_head(last, sha)
+    fresh = bool(last) and last["status"] == "通った" and not last.get("stale") and not other
+    if no_actions or fresh or ci_state.checks_clear(st, int(n), repo, sha):
         # Actions が通っていても、その先頭で precheck を動かしていなければ、検査していない物が入る（PR を作ったあとに足したコミット）。
         # 人がその PR のマージを言っているときは、人の一言が検査の記録より上なので止めない
-        why = "" if said else unchecked(repo, sha, cwd, cmd)
+        # マージに先頭を書いていないときは、根拠にした通知の先頭か、記録の中で読んだ PR の先頭で見る（書かないだけで、記録の検査を外れられた）
+        head = sha or (str(last.get("sha") or "") if fresh else "") or ci_state.read_head(st, int(n), repo)
+        why = "" if said else unchecked(repo, head, cwd, cmd)
         if why:
-            print(f"PR #{n} の先頭（{sha[:7]}）で precheck が通った記録が無い（{why}）。その先頭で precheck.py を動かしてからマージする（verify-before-done）",
+            print(f"PR #{n} の先頭（{head[:7]}）で precheck が通った記録が無い（{why}）。その先頭で precheck.py を動かしてからマージする（verify-before-done）",
                   file=sys.stderr)
             return 2
         return 0
-    why = "通知がまだ無い" if not last else ("通知のあとに push している" if last.get("stale") else f"最後の通知が「{last['status']}」")
+    why = ("通知がまだ無い" if not last else "通知のあとに push している" if last.get("stale")
+           else f"最後の通知は別の先頭（{last['sha'][:7]}）の物で、マージする先頭（{sha[:7]}）の通知がまだ無い" if other else f"最後の通知が「{last['status']}」")
     print(f"PR #{n} の Actions が終わって通った通知が無い（{why}）。subscribe_pr_activity で購読し、完了の通知を待ってからマージする。"
           f"Actions の無いリポジトリなら、gh api repos/{repo}/commits/<head の sha>/check-runs を --jq なしで読み、0 件か全部 success・skipped なら、"
-          "マージに -f sha=<その sha> を付ける（actions-watch）", file=sys.stderr)
+          "マージに -f sha=<その sha> を付ける。"
+          f"check が多くて出力が長いときは、gh api 'repos/{repo}/commits/<head の sha>/check-runs?per_page=100' --jq '{ci_state.SHORT_JQ}' だけを、パイプなしで動かして読む（actions-watch）",
+          file=sys.stderr)
     return 2
 
 
