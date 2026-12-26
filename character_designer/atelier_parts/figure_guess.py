@@ -59,6 +59,11 @@ CALM_STEP = 6             # 壁の濃淡とみる、隣の画素との色の差�
 CALM_EDGE = 0.97          # 絵の上と左右の縁の帯が背景として続く割合の下限（濃淡のある壁の絵は 0.97 から、街や部屋の絵は 0.95 まで）
 CALM_SHARE = (0.05, 0.56)     # 人物の形の広さ（絵に対する割合。壁の前の人は 0.55 まで、後ろに額や舞台の残った絵は 0.58 から）
 CALM_GAP = (0.0008, 14)   # 囲まれたすき間とみる、広さの下限（絵に対する割合）と、すぐ外の背景との色の差の上限（私の推測）
+LEAK_WIDE = 0.14          # 背景の側へ抜けた腕とみる、肌の区間の幅の上限（人物の形の高さの倍。私の推測）
+LEAK_TALL = 0.15          # 同じく、塊の高さの下限（同じ物差し。私の推測）
+LEAK_THIN = 2.0           # 同じく、高さの 2 乗に対する広さの割合の逆数（床に落ちた光は横に広い。私の推測）
+LEAK_TONE = 45            # 同じく、体の肌との色の差の上限で、背景の縁との色の差の下限（私の推測）
+LEAK_EDGE = 0.7           # 同じく、塊のすぐ外で、塊と色の違う画素の割合の下限（私の推測）
 HEAD_PER_FACE = (1.05, 1.5)   # 頭の高さ（髪を含む）は顔の肌の高さのこの範囲（前髪で顔の上が隠れる分。私の推測）
 
 
@@ -479,9 +484,46 @@ def calm_shape(image):
         sizes, off = ndimage.sum(shape, lab, range(1, n + 1)), ndimage.median(off, lab, range(1, n + 1))
         gaps = np.isin(lab, [i + 1 for i in range(n) if sizes[i] >= CALM_GAP[0] * sw * sh and off[i] < CALM_GAP[1]])
         shape = ndimage.binary_opening(shape & ~ndimage.binary_dilation(gaps, iterations=2), iterations=2)
+    shape = _with_leaked(small, shape, px)
     if not CALM_SHARE[0] <= shape.mean() <= CALM_SHARE[1]:
         return None
     return np.asarray(Image.fromarray(shape).resize((w, h), Image.NEAREST), bool)
+
+
+def _with_leaked(image, shape, px):
+    """人物の形 shape に、背景の側へ抜けた腕を足した形。手をついた台や床が肌と同じ明るい色だと、背景をたどる道が手から腕へ入る。
+    足すのは、形のすぐ隣にあり、腕の幅しか無く、縦に長く、形の中の肌と同じ色で、同じ高さの絵の左右の縁の背景とは違う色の肌の塊"""
+    from scipy import ndimage
+    h, w = shape.shape
+    rows = np.nonzero(shape.any(axis=1))[0]
+    own = skin(image)
+    if not len(rows) or not (own & shape).any():
+        return shape
+    tall = rows[-1] - rows[0]
+    tone, side = np.median(px[own & shape], axis=0), max(3, int(0.03 * w))
+    out = np.zeros_like(shape)
+    for y in range(h):
+        d = np.diff(np.r_[0, (own & ~shape)[y].astype(np.int8), 0])
+        for x0, x1 in zip(np.nonzero(d == 1)[0], np.nonzero(d == -1)[0]):
+            out[y, x0:x1] = x0 > 0 and x1 < w and x1 - x0 <= LEAK_WIDE * tall
+    lab, _n = ndimage.label(ndimage.binary_opening(out, iterations=2))
+    near, found = ndimage.binary_dilation(shape, iterations=4), []
+    for k, sl in enumerate(ndimage.find_objects(lab), 1):
+        blob = lab[sl] == k
+        if blob.shape[0] < LEAK_TALL * tall or blob.sum() > blob.shape[0] ** 2 / LEAK_THIN or not (near[sl] & blob).any():
+            continue
+        color = np.median(px[sl][blob], axis=0)
+        ends = [np.median(px[sl[0], a:b].reshape(-1, 3), axis=0) for a, b in ((0, side), (w - side, w))]
+        if np.abs(color - tone).max() > LEAK_TONE or min(np.abs(color - e).max() for e in ends) < LEAK_TONE:
+            continue
+        one = lab == k   # 腕の外側には、はっきりした縁がある。壁や窓の光は、周りへなだらかに続く
+        ring = ndimage.binary_dilation(one, iterations=8) & ~ndimage.binary_dilation(one, iterations=4) & ~shape
+        if ring.any() and (np.abs(px[ring] - color).max(-1) >= LEAK_TONE).mean() >= LEAK_EDGE:
+            found.append(k)
+    if not found:
+        return shape
+    whole = ndimage.binary_closing(np.pad(shape | np.isin(lab, found), 8), iterations=6)[8:-8, 8:-8]
+    return shape | whole
 
 
 @kept

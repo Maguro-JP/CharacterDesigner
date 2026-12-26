@@ -226,6 +226,36 @@ class BackgroundIsNotThePerson(unittest.TestCase):
             lines, _record = drawn(Image.open(path).convert("RGB").resize(size, Image.LANCZOS))
             self.assertNotIn("消失点への線", {s["what"] for s in lines}, path.name)
 
+    def test_lines_that_the_shape_of_the_person_carries_come_back(self):
+        """どの読み方の線でも、壁から分けた人物の形と肌の上にあれば残す。肩を胸へ下げない、背景と色の近い腕と、上げた腕と、座った腿を消さない、腰は胸の下でなくくびれの下に置く"""
+        body, day = HERE.parent / "body", HERE / "2026-10-18"
+        for path, size, lines_at in (
+                (day / "stage1-swim-black/stage1-swim-black-stand-s14.jpg", None, {"肩の線": ((208, 192), (295, 184)), "左腕の軸": ((295, 184), (318, 374)), "右脚の軸": ((210, 361), (250, 690))}),
+                (day / "stage1-bikini-white/stage1-bikini-white-sit-s11.jpg", None, {"肩の線": ((225, 195), (357, 195)), "右腕の軸": ((225, 195), (121, 368)), "腰の線": ((155, 360), (350, 360))}),
+                (body / "2026-10-26/r74/r74-sitting-real-s74600.jpg", (525, 768), {"腰の線": ((159, 460), (280, 460)), "左腕の軸": ((303, 265), (337, 507)), "左脚の軸": ((280, 460), (444, 639))}),
+                (body / "2026-10-26/r75/r75-armsup-real-s75100.jpg", (525, 768), {"右腕の軸": ((184, 221), (200, 70)), "腰の線": ((215, 495), (318, 495))}),
+                (body / "2026-10-26/r62/r62-sitting-real-s62600.jpg", (416, 608), {"右脚の軸": ((140, 273), (298, 582))}),
+                (day / "r6-kimono/r6-kimono-s605.jpg", None, {"肩の線": ((220, 328), (258, 328)), "腰の線": ((215, 475), (250, 475))})):
+            picture = Image.open(path).convert("RGB")
+            picture = picture if size is None else picture.resize(size, Image.LANCZOS)
+            lines, _record = drawn(picture)
+            for what, places in lines_at.items():
+                self.ends(lines, what, places, path.name, 25)
+
+    def test_lines_across_a_folded_or_another_limb_are_not_drawn(self):
+        """体の外に出た腰から膝へ、折った脚を横切って腰から足首へ、胴の縁を下ってももへ、髪をたどって頭のてっぺんへ、線を引かない"""
+        body, day = HERE.parent / "body", HERE / "2026-10-18"
+        for path, size, what, low in (
+                (day / "stage1-bikini-white/stage1-bikini-white-cowboy-s13.jpg", None, "左脚の軸", None),
+                (body / "2026-10-26/r86/r86-sitting-real-s86400.jpg", (525, 768), "右脚の軸", None),
+                (HERE.parent / "phases/2026-11-14/schoolgirl/schoolgirl-one-s7.jpg", (525, 768), "左腕の軸", (240, 400)),
+                (body / "2026-10-25/r34/r34-side-real-s34000.jpg", (525, 768), "左腕の軸", (140, 400))):
+            picture = Image.open(path).convert("RGB")
+            lines, _record = drawn(picture if size is None else picture.resize(size, Image.LANCZOS))
+            self.assertIn("肩の線", of_person(lines), path.name)
+            ys = [p[1] for s in lines if s["what"] == what for p in s["points"]]
+            self.assertTrue(not ys if low is None else ys and low[0] <= min(ys) and max(ys) <= low[1], (path.name, what, ys))
+
 
 if __name__ == "__main__":
     unittest.main()
