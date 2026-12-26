@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "character-designer"
-version = "0.5.53"
+version = "0.5.54"
 description = "AtelIer に載るキャラクターデザインの拡張（設定資料、三面図、表情差分、キャラクターファイル）"
 readme = "README.md"
 requires-python = ">=3.11"
