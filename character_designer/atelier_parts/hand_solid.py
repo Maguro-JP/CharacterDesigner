@@ -8,10 +8,13 @@ tools/gen/hands.py の measure は、関節を絵の平面の上でだけ測る�
   - 長さの比の外れは、立体で測っても同じ側へ外れるときだけ残す（範囲は hands.NORMS のまま）
   - 指の色は、付け根から先への直線でなく関節をたどり、付け根 4 点のどれかと同じ肌なら手の色とする
     （4 点の真ん中の 1 色だけで比べると、折った指の影の中の付け根が基準になり、光の当たった指が手の色から外れた）
-指摘を外すだけで、足すことはしない。範囲も境目も変えない。
+  - 長さの比は中指を 1 とした値なので、中指が曲がった手では比べない（下げた手の、軽く曲げた中指を物差しにして、
+    正しい人差し指を「1.21 で長い」と言い、直らない直しを繰り返した）
+  - 開いた手の指の数は、数え切れなかったときだけ、指ごとに縁を見て 4 本がそろっているかで確かめる（hand_fingers.py）
+範囲も境目も変えない。足す指摘は、手のひらから切れた指と、赤紫に塗られた指（hand_fingers.py）だけ。
 
 つながった手や溶けた手でも、模型は人の手らしい立体を返すので、指の比だけを見ると崩れの指摘まで外れる。
-そこで、立体の手のひらの長さ（1 本の骨で、指を曲げても変わらない）が 5 通りの読みのどれかで範囲を外れた手は、
+そこで、立体の手のひらの長さ（1 本の骨で、指を曲げても変わらない）が範囲を外れた手は、
 立体の関節が当てにならないとみて、指摘を 1 つも外さない（believable）。
 """
 from __future__ import annotations
@@ -21,8 +24,12 @@ import re
 import numpy as np
 from PIL import Image
 
+from atelier.person import hand_fingers
+
 STRAIGHT = 0.9     # 付け根から先までの直線が、関節をたどった長さのこの割合に満たない指は曲がっている（hands.measure と同じ値）
 COLOR = "の手の色"
+ENLARGE = 4        # 小さな手の周りを広げる倍率。64 画素の枠の中の手でも、取り直した枠が hands._refit の下限（半径 32 画素）を超える
+ASIDE = 0.04       # 関節の線の左右に見る幅（手のひらの長さに対する割合）。輪郭の線は避け、指の外へは出ない。0.07 では、指の溶けた手（x03）を通した
 SEEN_LEAST = 12    # 指の線の 24 点のうち、絵の中にある点がこれより少ない指は、色を測れない
 
 
@@ -49,7 +56,8 @@ def _square(crop):
 
 
 def _cover(hands, a, flat, joints, cut_off) -> float | None:
-    """指の線（関節をたどり、先の手前 1 割まで）の上で手の色だった割合。絵の外に出た指は測れない（None）"""
+    """指の線（関節をたどり、先の手前 1 割まで）の上で手の色だった割合。横を向いた手や重なった指では、関節の線が
+    指の輪郭の線と重なり、正しい指を暗い線の色で外していたので、線の幅の分だけ左右も見る。絵の外に出た指は測れない（None）"""
     def at(p):
         return a[int(np.clip(p[1], 0, 447)), int(np.clip(p[0], 0, 447))]
 
@@ -62,23 +70,25 @@ def _cover(hands, a, flat, joints, cut_off) -> float | None:
     line = flat[joints]
     far = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(line, axis=0), axis=1))])
     q = np.linspace(0, far[-1] * 0.9, 24)
-    points = [p for p in np.stack([np.interp(q, far, line[:, i]) for i in (0, 1)], 1) if seen(p)]
+    points = np.stack([np.interp(q, far, line[:, i]) for i in (0, 1)], 1)
+    way = np.gradient(points, axis=0)
+    way /= np.linalg.norm(way, axis=1, keepdims=True) + 1e-9
+    aside = np.stack([-way[:, 1], way[:, 0]], 1) * float(np.linalg.norm(flat[9] - flat[0])) * ASIDE
+    points = [(p, side) for p, side in zip(points, aside) if seen(p)]
     if len(points) < SEEN_LEAST:
         return None
-    return float(np.mean([any(hands.on_skin(at(p), c) for c in skin) for p in points]))
+    return float(np.mean([any(hands.on_skin(at(p + k * side), c) for k in (-1, -0.5, 0, 0.5, 1) for c in skin) for p, side in points]))
 
 
 def believable(hands, reads) -> bool:
     """立体の関節で指摘を外してよい手か。reads は読みごとの _solid の返す物。1 つでも取れないか、
-    手のひらの長さが人の手の範囲（hands.NORMS）を外れたら、点が手の形に乗っていないので使わない"""
+    手のひらの長さが人の手の範囲（hands.NORMS）を外れたら、点が手の形に乗っていないので使わない。
+    長さは 5 通りの読みの真ん中の値で見る。どの読みも同じ手なので、1 回だけ 0.04 外れた読みで、正しい手の崩れの指摘を全部残していた"""
+    if any(read is None for read in reads):
+        return False
     lo, hi = hands.NORMS["palm"]
-    for read in reads:
-        if read is None:
-            return False
-        solid = read[1]
-        if not lo <= np.linalg.norm(solid[9] - solid[0]) / (hands.length(solid, hands.FINGERS["middle"]) or 1.0) <= hi:
-            return False
-    return True
+    palms = [np.linalg.norm(solid[9] - solid[0]) / (hands.length(solid, hands.FINGERS["middle"]) or 1.0) for _flat, solid in reads]
+    return bool(lo <= np.median(palms) <= hi)
 
 
 def keep_real(hands, crop, m, bad, read, cut_off=False) -> list[str]:
@@ -97,7 +107,7 @@ def keep_real(hands, crop, m, bad, read, cut_off=False) -> list[str]:
         kind = hands._kind(b)
         if kind in ratio:
             lo, hi = hands.NORMS[kind]
-            if kind in bent or (ratio[kind] >= lo if m[kind] < lo else ratio[kind] <= hi):
+            if "middle" in bent or kind in bent or (ratio[kind] >= lo if m[kind] < lo else ratio[kind] <= hi):
                 continue
         elif kind.endswith(COLOR):
             name = kind[:-len(COLOR)]
@@ -117,8 +127,24 @@ def keep_real(hands, crop, m, bad, read, cut_off=False) -> list[str]:
             seen = re.search(r"([0-9]+) 本", b)
             if seen is None or int(seen[1]) <= 4:
                 continue
+        elif kind.startswith(("指を数え", "指が足りない")):
+            a = _square(crop) if a is None else a
+            if hand_fingers.four_fingers(hands, a, flat, solid):
+                continue
         out.append(b)
     return out
+
+
+def _enlarged(im, first):
+    """(手の周りを ENLARGE 倍に広げた絵, その絵での first)。hands._refit は、指だけの拡大を手と読まないよう、小さな枠の取り直しを断る。
+    ここでは枠を選び直さず、読めた手の点の周りをそのままの枠で切るので、指だけの拡大にはならない。
+    断られたまま 1 回の読みで決めると、全身の絵の、軽く曲げて下ろした正しい手を、色と本数の崩れと言い続けた"""
+    c, (x0, y0, x1, y1), rot = first
+    room = 2 * max(x1 - x0, y1 - y0)
+    around = im.crop((x0 - room, y0 - room, x1 + room, y1 + room))
+    big = around.resize((around.width * ENLARGE, around.height * ENLARGE), Image.BICUBIC)
+    rect = tuple(ENLARGE * v for v in (room, room, room + x1 - x0, room + y1 - y0))
+    return big, (c.resize((c.width * ENLARGE, c.height * ENLARGE), Image.BICUBIC), rect, rot)
 
 
 def measure(hands, im, box, rot):
@@ -129,16 +155,35 @@ def measure(hands, im, box, rot):
     if any(b.startswith("読めない") for b in bad):
         return m, bad
     reads = [(first[0], m, bad, _solid(hands))]
-    for room in hands.ROOMS:
-        c = hands._refit(im, first, room)
+    crops = [hands._refit(im, first, room) for room in hands.ROOMS]
+    small = None in crops
+    if small:   # 写りの小さい手。周りを広げた絵から取り直す
+        crops = [hands._refit(*_enlarged(im, first), room) for room in hands.ROOMS]
+    for c in crops:
         if c is None:
             return m, bad
         more, notes, _ = hands.measure(c)
         reads.append((c, more, notes, _solid(hands)))
+    reads = [(c, more, _add_seen(hands, c, notes, read), read) for c, more, notes, read in reads]
     if not believable(hands, [read for *_, read in reads]):
         return vote(hands, [(more, notes) for _c, more, notes, _read in reads])
     cut_off = box[0] < 0 or box[1] < 0 or box[2] > im.width or box[3] > im.height
-    return vote(hands, [(more, keep_real(hands, c, more, notes, read, cut_off)) for c, more, notes, read in reads])
+    more, real = vote(hands, [(more, keep_real(hands, c, more, notes, read, cut_off)) for c, more, notes, read in reads])
+    if small:   # 小さな手は、立体の関節の長さまでは当てにならない。色と本数だけを決め直し、長さと手らしさの指摘は残す
+        kinds = {hands._kind(b) for b in real}
+        real = [b for b in bad if hands._kind(b) not in kinds and not hands._kind(b).endswith(COLOR)
+                and not b.startswith(("指を数え", "指が", "指の"))] + real
+    return more, real
+
+
+def _add_seen(hands, crop, notes, read) -> list[str]:
+    """手のひらから切れた指と、赤紫に塗られた指があれば、読みの指摘に足す"""
+    if read is None or any(b.startswith("読めない") for b in notes):
+        return notes
+    a = _square(crop)
+    cut = hand_fingers.cut_fingers(hands, a, *read)
+    notes = [*notes, f"指が手のひらから切れている（{'・'.join(cut)}）"] if cut else notes
+    return [*notes, "指だけが手の肌と違う赤紫で塗られている"] if hand_fingers.magenta_fingers(hands, a, read[0]) else notes
 
 
 def vote(hands, reads):
