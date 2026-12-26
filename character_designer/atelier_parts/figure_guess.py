@@ -9,7 +9,10 @@
 """
 from __future__ import annotations
 
+import contextlib
+import functools
 import math
+import threading
 
 import numpy as np
 
@@ -51,7 +54,53 @@ EYES_WARM = 10            # 絵の全体で探すときの、肌の赤と青の�
 EYES_LOW = 0.65           # 絵の全体で探すときの、目の一番低い所（絵の高さの倍。私の推測）
 EYES_SURE = 15.0          # 絵の全体で探した対を、それだけで目とみる外れの点の上限（背景のある絵 188 枚で、15 までの 113 枚のうち外れは 5 枚）
 HEAD_PER_EYES = 4.0       # 頭の高さの上限（目の間の長さの倍。合った頭は絵で 2.5〜3.1、実写の人で 3.7 まで、上の灯りや屋根まで頭に入った絵は 4.1 から）
+CALM_VIEW = 768           # 無地に近い背景の人物の形を取るときの、絵の長い辺（画素）
+CALM_STEP = 6             # 壁の濃淡とみる、隣の画素との色の差（ぼかしたあと。私の推測）
+CALM_EDGE = 0.97          # 絵の上と左右の縁の帯が背景として続く割合の下限（濃淡のある壁の絵は 0.97 から、街や部屋の絵は 0.95 まで）
+CALM_SHARE = (0.05, 0.56)     # 人物の形の広さ（絵に対する割合。壁の前の人は 0.55 まで、後ろに額や舞台の残った絵は 0.58 から）
+CALM_GAP = (0.0008, 14)   # 囲まれたすき間とみる、広さの下限（絵に対する割合）と、すぐ外の背景との色の差の上限（私の推測）
 HEAD_PER_FACE = (1.05, 1.5)   # 頭の高さ（髪を含む）は顔の肌の高さのこの範囲（前髪で顔の上が隠れる分。私の推測）
+
+
+_KEEP = threading.local()
+
+
+@contextlib.contextmanager
+def keep():
+    """この中だけ、kept の付いた測り方の答えを覚える。骨組みを確かめる間は同じ絵を何度も測り直す（目の対の探しは 1 枚で 10 回を超える）。
+    外に出たら捨てるので、絵を次々に開いても溜まらない"""
+    if getattr(_KEEP, "got", None) is not None:
+        yield
+        return
+    _KEEP.got = {}
+    try:
+        yield
+    finally:
+        _KEEP.got = None
+
+
+def _same(value):
+    """引数が同じ物かを比べる印。数と枠は値で、絵と形（大きい物）は物そのもので比べる"""
+    if isinstance(value, (tuple, list)):
+        return tuple(_same(v) for v in value)
+    if isinstance(value, dict):
+        return tuple((k, _same(v)) for k, v in value.items())
+    return value if value is None or isinstance(value, (bool, int, float, str, np.generic)) else ("id", id(value))
+
+
+def kept(measure):
+    """keep の中で、同じ引数の 2 度目からは覚えた答えを返す。引数も持っておく（捨てると、別の絵が同じ id になる）"""
+    @functools.wraps(measure)
+    def again(*args, **more):
+        store = getattr(_KEEP, "got", None)
+        if store is None:
+            return measure(*args, **more)
+        key = (measure.__module__, measure.__name__, _same(args), _same(more))
+        if key not in store:
+            store[key] = (measure(*args, **more), args, more)
+        got = store[key][0]
+        return dict(got) if isinstance(got, dict) else list(got) if isinstance(got, list) else got
+    return again
 
 
 def _arm_span(row, run, sign, most):
@@ -293,6 +342,7 @@ def _hair_around(px, sk, box):
     return out, 0 if top is None else sum(c is not None and float(np.abs(c - top).max()) <= HAIR_COLOR for c in out[1:])
 
 
+@kept
 def eyes_in(image, box):
     """頭の候補の枠 box の中の目の対 ((左の x, y), (右の x, y)) を、色と傾きの外れの小さい順に並べた物。無ければ空。
     肌の色は使わない（影の中や青い光の顔、首や壁とつながった顔は、肌の塊として読めない）。縦にも横にも明るい所に囲まれた
@@ -313,6 +363,7 @@ def _eyes_at(image, box, size, share=1.0):
     return min((e[:4] for e in _pairs_at(image, box, size, share)), key=lambda e: e[0], default=None)
 
 
+@kept
 def eyes_anywhere(image):
     """絵の全体から探した、人の目の対 [(外れの点, (左の x, y), (右の x, y))]。外れの小さい順。頭の候補の枠がどれも外れた絵で使う。
     枠の中だけで探す eyes_in と違い、手や服のしわにも似た物があるので、肌が暖かい色で、目が肌よりはっきり暗く、絵の上の方に
@@ -331,6 +382,7 @@ def eyes_anywhere(image):
     return out
 
 
+@kept
 def _pairs_at(image, box, size, share=1.0):
     """頭の大きさを size とみたときの、枠 box の中の目の対 [(外れの点, 色と傾きの外れの点, 左の目, 右の目, 肌の色, 目が肌より暗い差)]"""
     from PIL import Image
@@ -386,6 +438,7 @@ def _pairs_at(image, box, size, share=1.0):
     return out
 
 
+@kept
 def on_paper(image) -> bool:
     """背景が無地で、紙との差から主役の形を取れる絵か"""
     from atelier.ai import phase_tools as pt
@@ -393,6 +446,45 @@ def on_paper(image) -> bool:
     return mask_reliable(pt.subject_mask(image.convert("RGB")))
 
 
+@kept
+def calm_shape(image):
+    """無地に近い背景（濃淡や床の影のある壁）の絵の、人物の形（真偽の配列）。取れなければ None。絵の縁から色の段差を越えずにたどれる所を
+    背景とし、腕や脚に囲まれたすき間は、すぐ外の背景と同じ色の平らな所を背景とする。行ごとの色との差（local_mask）は、壁の濃淡まで人物に入れ、
+    骨組みを壁の上で測った。縁の帯に背景でない所がある絵（街、部屋）と、残りが広すぎる絵（額や舞台が残る）では使わない"""
+    from PIL import Image
+    from scipy import ndimage
+    w, h = image.size
+    k = min(1.0, CALM_VIEW / max(w, h))
+    small = image.convert("RGB").resize((max(1, round(w * k)), max(1, round(h * k))), Image.LANCZOS)
+    sw, sh = small.size
+    px = ndimage.gaussian_filter(np.asarray(small, float), (1, 1, 0))
+    step = np.maximum(np.abs(np.diff(px, axis=1, append=px[:, -1:])).max(-1), np.abs(np.diff(px, axis=0, append=px[-1:])).max(-1))
+    flat = step < CALM_STEP
+    lab, _n = ndimage.label(ndimage.binary_erosion(flat, border_value=1))
+    ends = np.unique(np.concatenate([lab[0], lab[:, 0], lab[:, -1]]))
+    behind = ndimage.binary_dilation(np.isin(lab, ends[ends > 0]), iterations=2)
+    edge = max(3, int(0.03 * sw))
+    if np.concatenate([behind[:, :edge].ravel(), behind[:, -edge:].ravel(), behind[:edge].ravel()]).mean() < CALM_EDGE:
+        return None
+    shape = ndimage.binary_opening(~behind, iterations=2)
+    lab, n = ndimage.label(shape)
+    if not n:
+        return None
+    sizes = ndimage.sum(shape, lab, range(1, n + 1))
+    shape = lab == int(np.argmax(sizes)) + 1
+    lab, n = ndimage.label(ndimage.binary_erosion(flat & shape))
+    if n:
+        near = ndimage.distance_transform_edt(~behind, return_distances=False, return_indices=True)
+        off = np.abs(px - px[near[0], near[1]]).max(-1)
+        sizes, off = ndimage.sum(shape, lab, range(1, n + 1)), ndimage.median(off, lab, range(1, n + 1))
+        gaps = np.isin(lab, [i + 1 for i in range(n) if sizes[i] >= CALM_GAP[0] * sw * sh and off[i] < CALM_GAP[1]])
+        shape = ndimage.binary_opening(shape & ~ndimage.binary_dilation(gaps, iterations=2), iterations=2)
+    if not CALM_SHARE[0] <= shape.mean() <= CALM_SHARE[1]:
+        return None
+    return np.asarray(Image.fromarray(shape).resize((w, h), Image.NEAREST), bool)
+
+
+@kept
 def sure_face(image, mask=None):
     """背景のある絵の、人物の顔と確かめられた肌の塊。返すのは (face と同じ形の答え, "") か (None, 確かめられなかった訳)。
     壁・灯り・看板・手も肌と同じ色なので、一番上の大きな塊（face）を顔とみると、骨組みを背景の上に引いた。顔とみるのは

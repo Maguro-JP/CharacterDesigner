@@ -41,12 +41,13 @@ def in_a_room(name):
 
 class BackgroundIsNotThePerson(unittest.TestCase):
     def test_a_wall_of_skin_colour_is_not_the_face(self):
-        """壁が肌の色の部屋。左の壁を顔とみて、絵の左端に頭を引いていた。壁とつながった肌は顔とみず、訳を残す"""
+        """壁が肌の色の部屋。左の壁を顔とみて、絵の左端に頭を引いていた。頭は本人の両目に乗せ、壁や後ろの灰色の物へ線を伸ばさない"""
         picture = in_a_room("outfit-black-jeans")
         self.assertFalse(mask_reliable(phase_tools.subject_mask(picture)))   # 紙との差では形を取れない絵（そうでなければ別の道を通る）
-        lines, record = drawn(picture)
-        self.assertEqual(of_person(lines), set())
-        self.assertIn("縁の背景", record["unread"]["人物の骨組み"])
+        lines, _record = drawn(picture)
+        self.on_the_eyes(lines, (117, 45, 132, 43), "room")
+        xs = [p[0] for s in lines if s["what"] in of_person(lines) for p in s["points"]]
+        self.assertTrue(80 <= min(xs) and max(xs) <= 205, (min(xs), max(xs)))   # 目で読んだ体の左右の端
 
     def on_the_eyes(self, lines, eyes, path):
         """頭の線が、目で読んだ両目の位置 (左の x, y, 右の x, y) を真ん中の下寄りに入れているか"""
@@ -99,7 +100,7 @@ class BackgroundIsNotThePerson(unittest.TestCase):
         for path, lines_at in (
                 ("2026-10-18/r6-casual/r6-casual-s804.jpg", {"右脚の軸": ((208, 421), (214, 629)), "左脚の軸": ((303, 421), (308, 629))}),
                 ("2026-10-18/r7-festival/r7-festival-s1208.jpg", {"肩の線": ((220, 230), (321, 230)), "腰の線": ((196, 395), (345, 395)), "左腕の軸": ((321, 230), (434, 305))}),
-                ("2026-10-18/stage1-bikini-white/stage1-bikini-white-stand-s14.jpg", {"肩の線": ((222, 171), (300, 171)), "右腕の軸": ((222, 171), (171, 405)), "左腕の軸": ((300, 171), (300, 383))})):
+                ("2026-10-18/stage1-bikini-white/stage1-bikini-white-stand-s14.jpg", {"肩の線": ((222, 171), (300, 171)), "右腕の軸": ((222, 171), (171, 405)), "左腕の軸": ((300, 171), (327, 392))})):
             lines, _record = drawn(Image.open(HERE / path).convert("RGB"))
             self.assertLessEqual(HEAD, of_person(lines), path)
             for what, places in lines_at.items():
@@ -121,8 +122,8 @@ class BackgroundIsNotThePerson(unittest.TestCase):
         """壁のぼけた縁まで広がった頭は、人物の形の縁まで詰めて引く。座って床へ伸ばした腕も、測れた骨組みから残す"""
         picture = Image.open(HERE.parent / "body/2026-10-25/r38/r38-sitting-real-s38000.jpg").convert("RGB").resize((525, 768), Image.LANCZOS)
         lines, _record = drawn(picture)
-        self.on_the_eyes(lines, (175, 117, 205, 108), "r38")
-        self.ends(lines, "左腕の軸", ((240, 175), (242, 502)), "r38", 25)
+        self.on_the_eyes(lines, (175, 121, 210, 111), "r38")
+        self.ends(lines, "左腕の軸", ((280, 190), (242, 502)), "r38", 25)
 
     def test_bottles_are_not_brought_in_as_a_head(self):
         """肌が灯りの背景とつながって読めない絵では、目に似た瓶の対へ頭を詰めない"""
@@ -168,6 +169,48 @@ class BackgroundIsNotThePerson(unittest.TestCase):
         lines, _record = drawn(Image.open(day / "r5-suit-man/r5-suit-man-s402.jpg").convert("RGB"))
         x0, y0, x1, y1 = head_of(lines)
         self.assertTrue(HEAD <= of_person(lines) and x0 < 273 < 298 < x1 and y0 < 150 < y1 and x1 - x0 < 110, (x0, y0, x1, y1))   # つばの下だけの小さい頭
+
+    def test_people_in_front_of_a_shaded_wall_keep_the_whole_body(self):
+        """濃淡のある壁の前の人。歩く人の全身と、髪で顔の見えない後ろ姿の頭・肩・腰を、人物の形から測って引く。座った人とすねへ伸びた腕の人も、腰と脚を残す"""
+        body, day = HERE.parent / "body", HERE / "2026-10-18"
+        for path, size, lines_at in (
+                (body / "2026-10-25/r49/r49-walking-real-s49000.jpg", None, {"肩の線": ((319, 237), (451, 237)), "左腕の軸": ((451, 237), (559, 626)), "右脚の軸": ((383, 563), (422, 1120))}),
+                (day / "stage1-tee/stage1-tee-walk-s14.jpg", None, {"肩の線": ((248, 154), (316, 154)), "右腕の軸": ((248, 154), (191, 368)), "左脚の軸": ((301, 348), (365, 682))}),
+                (body / "2026-10-26/r66/r66-back-real-s66100.jpg", (525, 768), {"肩の線": ((188, 168), (284, 168)), "腰の線": ((215, 335), (283, 335))})):
+            picture = Image.open(path).convert("RGB")
+            lines, _record = drawn(picture if size is None else picture.resize(size, Image.LANCZOS))
+            self.assertLessEqual(HEAD, of_person(lines), path.name)
+            for what, places in lines_at.items():
+                self.ends(lines, what, places, path.name, 0.04 * picture.size[1])
+
+    def test_patterns_and_the_edge_of_the_picture_are_not_a_head(self):
+        """胸当ての模様を両目と読んだ頭と、顔の大写しの上の縁だけの小さい頭を引かない"""
+        for path in (HERE.parent / "shoes/2026-10-20/knight2/knight2-5-s29.jpg", HERE.parents[1] / "eyes/eyes-wink.jpg"):
+            lines, _record = drawn(Image.open(path).convert("RGB"))
+            self.assertFalse(HEAD & of_person(lines), path.name)
+
+    def test_an_arm_does_not_climb_from_the_shoulder_to_the_neck(self):
+        """胸と首の肌の縁を、肩から喉元へ上がる腕と読まない"""
+        lines, _record = drawn(Image.open(HERE / "2026-10-18/r5-swim-red/r5-swim-red-s306.jpg").convert("RGB"))
+        self.assertIn("肩の線", of_person(lines))
+        for s in lines:
+            if s["what"] in ("右腕の軸", "左腕の軸"):
+                self.assertGreater(min(p[1] for p in s["points"]), s["points"][0][1] - 15, s["what"])
+
+    def test_measures_are_kept_only_while_one_picture_is_read(self):
+        """同じ測りを 1 枚の間だけ覚える控えが、終わったあとに残らず、間の答えも変えない"""
+        from atelier.person import figure_guess
+        calls = []
+
+        @figure_guess.kept
+        def measure(picture):
+            calls.append(picture)
+            return [len(calls)]
+        one, other = Image.new("RGB", (8, 8)), Image.new("RGB", (8, 8))
+        with figure_guess.keep():
+            measure(one).append("書き換え")
+            self.assertEqual((measure(one), measure(other)), ([1], [2]))   # 同じ絵は測り直さず、書き換えは控えに残らず、別の絵は別に測る
+        self.assertEqual(measure(one), [3])
 
     def test_a_line_across_the_hem_is_not_the_hips(self):
         """スカートとエプロンの裾（目で読んだ高さ）を、腰と読まない"""
