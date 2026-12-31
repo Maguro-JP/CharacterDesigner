@@ -54,6 +54,11 @@
             "type": "command",
             "command": "\"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/run.sh\" .claude/skills/work-together/hooks/together_gate.py",
             "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/run.sh\" .claude/skills/skill-master/hooks/teach.py",
+            "timeout": 10
           }
         ]
       }
@@ -147,6 +152,11 @@
             "type": "command",
             "command": "\"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/run.sh\" .claude/skills/work-together/hooks/together_gate.py",
             "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/run.sh\" .claude/skills/skill-master/hooks/teach.py",
+            "timeout": 10
           }
         ]
       }
@@ -387,6 +397,16 @@
             "timeout": 15
           }
         ]
+      },
+      {
+        "matcher": "Skill|Read|ReadNotifications",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/run.sh\" .claude/skills/skill-master/hooks/teach.py",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "PreToolUse": [
@@ -476,6 +496,16 @@
             "type": "command",
             "command": "\"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/run.sh\" .claude/skills/work-together/hooks/together_gate.py",
             "timeout": 15
+          }
+        ]
+      },
+      {
+        "matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit|mcp__.*create_session|mcp__.*create_trigger|mcp__.*update_trigger",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/run.sh\" .claude/skills/skill-master/hooks/teach.py",
+            "timeout": 10
           }
         ]
       }
