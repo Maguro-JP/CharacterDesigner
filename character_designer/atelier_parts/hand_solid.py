@@ -8,7 +8,8 @@ tools/gen/hands.py の measure は、関節を絵の平面の上でだけ測る�
   - 長さの比の外れは、立体で測っても同じ側へ外れるときだけ残す（範囲は hands.NORMS のまま）
   - 指の色は、付け根から先への直線でなく関節をたどり、付け根 4 点のどれかと同じ肌なら手の色とする
     （4 点の真ん中の 1 色だけで比べると、折った指の影の中の付け根が基準になり、光の当たった指が手の色から外れた）
-指摘を外すだけで、足すことはしない。範囲も境目も変えない。
+ここまでは指摘を外すだけで、範囲も境目も変えない。足すのは、手のひらは肌の色なのに指だけが赤紫になった手（flushed）の 1 つだけ。
+長さの比・指の数・手の色のどれにも出ず、崩れた手がそのまま仕上げまで残った。
 
 つながった手や溶けた手でも、模型は人の手らしい立体を返すので、指の比だけを見ると崩れの指摘まで外れる。
 そこで、立体の手のひらの長さ（1 本の骨で、指を曲げても変わらない）が 5 通りの読みのどれかで範囲を外れた手は、
@@ -19,10 +20,14 @@ from __future__ import annotations
 import re
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageDraw
 
 STRAIGHT = 0.9     # 付け根から先までの直線が、関節をたどった長さのこの割合に満たない指は曲がっている（hands.measure と同じ値）
 COLOR = "の手の色"
+FLUSH = 0.1        # 赤紫の指: 4 本の指の骨に沿った画素のうち赤紫が占める割合。指が赤く崩れた手は 0.13 と 0.19、描き直した手は 0.08 まで
+FLUSH_HUE = 25     # 赤紫とみる色相（Lab の度）の上の端。肌の影は、これより黄みの側にある
+PALM_HUE = 40      # 手のひらがこれより赤紫の側にある手（色の付いた光、手袋、桃色に塗る画風）は、指の色を比べない
+FLUSH_WIDTH = 22   # 指の骨の両側を見る幅（448 画素に広げた手の上）
 SEEN_LEAST = 12    # 指の線の 24 点のうち、絵の中にある点がこれより少ない指は、色を測れない
 
 
@@ -66,6 +71,37 @@ def _cover(hands, a, flat, joints, cut_off) -> float | None:
     if len(points) < SEEN_LEAST:
         return None
     return float(np.mean([any(hands.on_skin(at(p), c) for c in skin) for p in points]))
+
+
+def _lab(a):
+    """sRGB（0〜255）の配列を Lab へ"""
+    v = a / 255.0
+    v = np.where(v > 0.04045, ((v + 0.055) / 1.055) ** 2.4, v / 12.92)
+    v = v @ np.array([[.4124, .3576, .1805], [.2126, .7152, .0722], [.0193, .1192, .9505]]).T / np.array([.9505, 1.0, 1.089])
+    f = np.where(v > 0.008856, np.cbrt(v), 7.787 * v + 16 / 116)
+    return np.stack([116 * f[..., 1] - 16, 500 * (f[..., 0] - f[..., 1]), 200 * (f[..., 1] - f[..., 2])], -1)
+
+
+def flushed(hands, crop, read) -> float:
+    """手のひらは肌の色なのに赤紫になった指の広さ（4 本の指の骨に沿った画素の割合）。比べられない手は 0。
+    1 本ずつでなくまとめて測る。崩れた指は骨の読みが切り出しごとに隣の指へ移り、同じ指の名前で過半数にならなかった"""
+    if read is None:
+        return 0.0
+    flat = read[0]
+    lab = _lab(_square(crop))
+    hue = np.degrees(np.arctan2(lab[..., 2], lab[..., 1]))
+    red = (hue < FLUSH_HUE) & (hue > -60) & (np.hypot(lab[..., 1], lab[..., 2]) > 20)
+    lit = (lab[..., 0] > 30) & (lab[..., 0] < 92)
+    palm, fingers = Image.new("L", (448, 448)), Image.new("L", (448, 448))
+    ImageDraw.Draw(palm).polygon([tuple(flat[i]) for i in (0, 5, 9, 13, 17)], fill=255)
+    pen = ImageDraw.Draw(fingers)
+    for name, joints in hands.FINGERS.items():
+        if name != "thumb":
+            pen.line([tuple(p) for p in flat[joints]], fill=255, width=FLUSH_WIDTH, joint="curve")
+    palm, fingers = (np.asarray(palm) > 0) & lit, (np.asarray(fingers) > 0) & lit
+    if not palm.any() or not fingers.any() or np.median(hue[palm]) < PALM_HUE:
+        return 0.0
+    return float(red[fingers].mean())
 
 
 def believable(hands, reads) -> bool:
@@ -135,14 +171,15 @@ def measure(hands, im, box, rot):
             return m, bad
         more, notes, _ = hands.measure(c)
         reads.append((c, more, notes, _solid(hands)))
+    red = float(np.median([flushed(hands, c, read) for c, _m, _bad, read in reads]))
     if not believable(hands, [read for *_, read in reads]):
-        return vote(hands, [(more, notes) for _c, more, notes, _read in reads])
+        return vote(hands, [(more, notes) for _c, more, notes, _read in reads], red)
     cut_off = box[0] < 0 or box[1] < 0 or box[2] > im.width or box[3] > im.height
-    return vote(hands, [(more, keep_real(hands, c, more, notes, read, cut_off)) for c, more, notes, read in reads])
+    return vote(hands, [(more, keep_real(hands, c, more, notes, read, cut_off)) for c, more, notes, read in reads], red)
 
 
-def vote(hands, reads):
-    """読めた回の過半数で出た指摘だけを残す（決め方は hands.measure_steady と同じ）"""
+def vote(hands, reads, red=0.0):
+    """読めた回の過半数で出た指摘だけを残す（決め方は hands.measure_steady と同じ）。red は赤紫の指の広さ（flushed）"""
     blind = [r for r in reads if any(b.startswith("読めない") for b in r[1])]
     if len(blind) * 2 > len(reads):
         return blind[0]
@@ -155,4 +192,4 @@ def vote(hands, reads):
         for b in bad:
             if hands._kind(b) in kept:
                 out.setdefault(hands._kind(b), b)
-    return m, list(out.values())
+    return m, list(out.values()) + ([f"指の色が手のひらと違う（赤紫 {red:.2f}）"] if red >= FLUSH else [])
