@@ -25,6 +25,7 @@ TOP_ABOVE_EYES = 0.68   # 頭のてっぺん（髪の上）は目の高さから
 EAR_TO_HEAD = 1.25      # 髪を含む頭の幅は両耳の間の 1.25 倍（本物の土台 2 枚で ±10%。私の推測）
 SOLE_REACH = 0.8        # 足の裏は足首から頭の高さのこの倍までの下で探す（私の推測）
 SOLE_GUESS = 0.45       # 足の裏を形で測れないときの見当: 足首から頭の高さの 0.45 倍下（本物の土台 2 枚で 0.44〜0.55 倍。私の推測）
+FACE_LARGE = 0.35   # 顔が大きく写っているとみる、絵の幅と高さに対する顔の肌の割合の下限（私の推測）
 TORSO_LEAST = 0.8       # 肩から腰までが、目から肩までのこの倍より短い点は、壊れた点とみる（頭身の短いデフォルメでも 1 倍はある。私の推測）
 
 
@@ -210,13 +211,32 @@ def with_guess(base, frame, hands=None) -> dict:
     except Exception as e:   # noqa: BLE001  見当が取れなければ塊の目印のまま（訳は残す）
         return {**frame, "unread": list(frame.get("unread") or []) + [f"体の点の見当（{type(e).__name__}）"]}
     if not guess:
-        return frame
+        return _whole_face(base, frame)
     got = measure(base, points=guess, hands=hands)
     if got.get("kind") != "figure":
         return frame
+    a, b = got["subject_box"], frame.get("subject_box")
+    if b is not None and not figure_guess.on_paper(base):   # 見当の点は上げた腕や広げた腕を含まない。人物の縁を、背景の奥へ向かう線と読ませない
+        got["subject_box"] = (min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3]))
     got.setdefault("measured", {})["points"] = "guess"
     got["unread"] = list(got.get("unread") or []) + ["体の点（模型で読めず、顔の肌と主役の形からの見当）"]
     return got
+
+
+def _whole_face(base, frame):
+    """顔が絵に大きく写っていて人物の枠を測れない絵は、絵の全体を人物の枠にする（髪と肩が絵の縁まで届く）。枠が無いと、顔や髪や肩の縁を、
+    背景の奥へ向かう線と読んで、人物を横切る線を引く"""
+    from atelier.person import figure_guess
+    if frame.get("subject_box") is not None:
+        return frame
+    w, h = base.size
+    try:
+        got = figure_guess.face(base)
+    except Exception:   # noqa: BLE001  肌が測れなければ、枠の無い目印のまま  # no-fake: ignore
+        return frame
+    if got is None or min((got[0][2] - got[0][0]) / w, (got[0][3] - got[0][1]) / h) < FACE_LARGE:
+        return frame
+    return {**frame, "subject_box": (0.0, 0.0, float(w), float(h))}
 
 
 def broken_points(sh, hp, eyes, nose, w, h):
