@@ -22,6 +22,8 @@ import re
 import numpy as np
 from PIL import Image, ImageDraw
 
+from atelier.person import hand_fingers
+
 STRAIGHT = 0.9     # 付け根から先までの直線が、関節をたどった長さのこの割合に満たない指は曲がっている（hands.measure と同じ値）
 COLOR = "の手の色"
 FLUSH = 0.1        # 赤紫の指: 4 本の指の骨に沿った画素のうち赤紫が占める割合。指が赤く崩れた手は 0.13 と 0.19、描き直した手は 0.08 まで
@@ -157,6 +159,14 @@ def keep_real(hands, crop, m, bad, read, cut_off=False) -> list[str]:
     return out
 
 
+def cut(hands, crop, notes, read) -> list[str]:
+    """手のひらから切れた指があれば、読みの指摘に足す"""
+    if read is None or any(b.startswith("読めない") for b in notes):
+        return notes
+    names = hand_fingers.cut_fingers(hands, _square(crop), *read)
+    return [*notes, f"指が手のひらから切れている（{'・'.join(names)}）"] if names else notes
+
+
 def measure(hands, im, box, rot):
     """hands.measure_steady と同じ 5 通りの切り出しと過半数の決め方で、読みごとの指摘を keep_real に通して決める（数値, 指摘）。
     枠を取り直せない手（写りが小さい、点がでたらめ）と、立体が人の手の形でない手（believable）は、確かめ直さずに指摘を残す"""
@@ -171,6 +181,7 @@ def measure(hands, im, box, rot):
             return m, bad
         more, notes, _ = hands.measure(c)
         reads.append((c, more, notes, _solid(hands)))
+    reads = [(c, more, cut(hands, c, notes, read), read) for c, more, notes, read in reads]
     red = float(np.median([flushed(hands, c, read) for c, _m, _bad, read in reads]))
     if not believable(hands, [read for *_, read in reads]):
         return vote(hands, [(more, notes) for _c, more, notes, _read in reads], red)

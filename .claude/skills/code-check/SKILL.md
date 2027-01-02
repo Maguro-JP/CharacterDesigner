@@ -23,15 +23,15 @@ description: 作った物のバグやクラッシュ・不具合や脆弱性・�
 | いつ | 何が | 何を | 止めるか |
 |---|---|---|---|
 | 書き込みのたび | `hooks/code_nudge.py`（PostToolUse Edit、Write、MultiEdit） | そのファイルの構文と重大の型だけ。1 秒以内 | 止めない。重大だけ 1 行差し込む |
-| PR の前・マージの前 | verify-before-done の precheck.py | 差分のファイルで 3 本 | 重大で NG。pr_gate.py が PR と main への push を止める |
-| 月に 1 回、公開の前 | repo-management の repo_check.py | 木全体で 3 本（段 10〜12） | 表にする。公開の前は `--history` で履歴の鍵も |
+| PR の前・マージの前 | verify-before-done の precheck.py | 差分のファイルで 3 本 | 重大で NG。pr_gate.py が PR（`gh pr create` と MCP）と main への push を、actions-watch の ci_merge_gate.py が `gh api` の PR の作成とマージを止める |
+| 月に 1 回、公開の前 | repo-management の repo_check.py | 木全体で 3 本（段 10〜12） | 表にする。公開の前は、repo_check.py とは別に `scripts/code_check.py --history` で履歴の鍵も |
 
 ## 手順
 
-1. ツールを揃える。`python3 .claude/skills/code-check/scripts/tools.py` で何があるかを見て、無ければ `--install`。出力の先頭の `ツール:` の行に、何で見て何が無かったかが出る。無い物を黙って飛ばさない
+1. ツールを揃える。`python3 .claude/skills/code-check/scripts/tools.py` で何があるかを見て、無い物か、動かない物があれば `--install`。出力の先頭の `ツール:` の行に、何で見て、何が無く、何が動かなかったかが出る。無い物と、動かなかった物を、黙って飛ばさない
 2. 書いたら回す。`python3 .claude/skills/code-check/scripts/code_check.py` を根で動かす（差分だけなら `--diff origin/main`）。長いので裏で動かし、出力はファイルへ（background-first）
 3. 重大は直してから出す。直せない物は `code-check: ignore` を理由つきで行末に書き、🟡 疑い に 1 行。
-   その場で直さない重大と、main ブランチに前からある重大は、バグの帳簿に書く（`python3 .claude/skills/bug-first/scripts/bugs.py --add`。bug-first）
+   その場で直さない重大と、main ブランチに前からある重大は、バグの帳簿に書く（`python3 .claude/skills/bug-first/scripts/bugs.py --add "<症状>"`。bug-first）
 4. 注意は直すか、直さない理由を 🟡 疑い に 1 行。情報（外に送る先、扱っている個人情報）は README の「情報の扱い」に書く
 5. 完了と言うときは「🟡 疑い」に `コードの確認: 重大 0 / 注意 n / 情報 n` を写す。回していなければ「回していない」と書く
 
@@ -49,9 +49,10 @@ description: 作った物のバグやクラッシュ・不具合や脆弱性・�
 | `scripts/crash_check.py` | 構文、未定義、テスト、起動。`--no-tests`（precheck は別にテストを流す）、`--no-smoke` |
 | `scripts/vuln_scan.py` | 自分のコードの穴と依存。`--regex` でツールがあっても正規表現を全部動かす |
 | `scripts/info_scan.py` | 情報の扱いと漏洩。`--history` で gitleaks が履歴も見る |
-| `scripts/tools.py [--install] [--json]` | ツールの有無と導入。`CODE_CHECK_NO_INSTALL=1` で入れない |
+| `scripts/tools.py [--install] [--json]` | ツールの有無と、動くかと、導入。動かない物は、その道具だけの環境に入れ直す。`CODE_CHECK_NO_INSTALL=1` で入れない |
 | `hooks/code_nudge.py` | 書き込みのたびに 1 ファイルを見て重大を 1 行。`CODE_CHECK_OFF=1` で止める |
 | `scripts/test_crash_check.py`、`test_vuln_scan.py`、`test_info_scan.py` | 作ったリポジトリで確かめる（フックも） |
+| `scripts/test_tools.py` | 偽の道具で、動かない道具の出し方と、入れ直す先を確かめる |
 | `references/patterns.md` | 型の一覧（C、V、I、D の番号と直し方）と抑止の書き方 |
 | `references/tools.md` | ツールの一覧、入れ方、ライセンス、無いときの補い |
 | `references/semgrep-rules.yml` | semgrep の registry が取れないときの同梱の規則 |
