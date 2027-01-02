@@ -190,6 +190,13 @@ class CharaDesignFinishTest(unittest.TestCase):
         self.assertIn("color", after["images"])   # 既にあった手本の絵が消えていない
         self.assertTrue(after["palette"])          # 色見本が空に戻っていない
 
+    def test_make_design_passes_selected_layout_to_psd(self):
+        with mock.patch.object(self.charadesign, "write_sheet_psd",
+                               return_value=self.home / "hero-sheet.psd") as save:
+            self.charadesign.make_design(FakePainter(), {"id": "hero", "name": "勇者", "look": "brown hair"},
+                                        0, home=self.home, expressions=["smile"], layout="縦長")
+        save.assert_called_once_with("hero", home=self.home, layout="縦長")
+
     def test_chara_round_trip_does_not_fix_defaults_or_leak_qc(self):
         # D6: .chara への往復で既定表情が「固有の表情」に固定されず、検品の内部記録 qc が profile に混ざらない
         from character_designer import chara_file as charafile
@@ -227,6 +234,25 @@ class WindowFinishTest(unittest.TestCase):
         for k, v in attrs.items():
             setattr(fake, k, v)
         return fake
+
+    def test_integrated_design_uses_layout_at_start(self):
+        from character_designer import chara_design as charadesign, chara_file
+
+        for saved, expected in (("縦長", "縦長"), ("絵を大きく", "絵を大きく"),
+                                (None, "横長"), ("unknown", "横長")):
+            with self.subTest(saved=saved):
+                work = []
+                setting = {"sheet_layout": saved}
+                fake = self._fake(busy=lambda *_: False, _ready_painter=FakePainter,
+                                  layout_store=types.SimpleNamespace(value=setting.get),
+                                  activity=types.SimpleNamespace(begin=lambda *_: None),
+                                  task=types.SimpleNamespace(status=types.SimpleNamespace(emit=lambda *_: None)),
+                                  _run_task=lambda callback, done: work.append(callback))
+                with mock.patch.object(charadesign, "make_design") as design, mock.patch.object(chara_file, "lora_refs", return_value=[]):
+                    self.assertTrue(fake.chara_design({"name": "勇者", "look": "brown hair"}))
+                    setting["sheet_layout"] = "横長"
+                    work[0](None)
+                self.assertEqual(design.call_args.kwargs.get("layout"), expected)
 
     def test_chara_extra_does_not_overwrite_another_characters_file(self):
         from character_designer import chara_design as charadesign
