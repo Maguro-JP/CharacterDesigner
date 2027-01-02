@@ -37,6 +37,7 @@ SOUGHT_MOST, SOUGHT_PAIRS = 10, 4 # 残す丸の数と、測ってみる対の�
 SOUGHT_GAP, SOUGHT_TILT = (0.8, 1.8), 0.45   # 対とみる、丸の間（目の点の間の倍）と傾きの上限（私の推測）
 SOUGHT_MOVES = (-0.06, -0.03, 0.0, 0.03, 0.06)   # 見つけた対の所で、測る点を動かす幅（丸の間の倍。私の推測）
 SOUGHT_FAR = 0.6                  # 採る瞳の、目の点からの離れ（左右の平均）の上限（目の点の間の倍。library で探し当てた 20 枚は 0.59 以下。頬に落ちた点から目を拾わない）
+SOUGHT_FAR_ABOVE = 0.7            # 同じく、点が目より上にあるときの上限。体の点は、アニメの顔では眉と前髪の高さへ外れやすい（本物の全身の絵で 0.66）
 SOUGHT_STEPS = 3                  # 読めた瞳の中心へ移って測り直す回数の上限（私の推測）
 SOUGHT_OFTEN, SOUGHT_SIDE = 5, 0.6   # 測り直してそろった回数（25 回のうち）と、左右の縁の続く割合の下限（この行から下は、測れない絵 47 枚の候補を目で分けて決めた）
 SOUGHT_LEAST = 10.5               # 瞳の横の半径の下限。これより小さい瞳（写真に近い絵）は、目尻のまつ毛の束と見分けられない
@@ -246,13 +247,15 @@ def _sought(rgb, lab, a, b, gap):
         sure = SOME_SEEN, SOME_RIM, SOUGHT_SIDE
         for _step in range(SOUGHT_STEPS):   # 丸は瞳の端に寄って見つかることがあり、対の間が瞳の間とずれる。読めた瞳の中心へ移って測り直す
             wide, kept = math.dist(*ends), {}
-            if _agreed(lab, *ends, wide, sure, 1, SOUGHT_MOVES[::2], kept) is None:   # 9 か所で 1 度も瞳に見えない対は、残りを測らない（速さ）
-                break
-            got = _agreed(lab, *ends, wide, sure, SOUGHT_OFTEN, SOUGHT_MOVES, kept)
+            # 9 か所で 1 度も瞳に見えない対は、狭い所の残りを測らない（速さ）
+            near = _agreed(lab, *ends, wide, sure, 1, SOUGHT_MOVES[::2], kept) is not None
+            # まつ毛や前髪が縁に触れた目は、狭く動かしただけでは片方しか読めない。体の点から測るときと同じ広さで動かして数える
+            got = (_agreed(lab, *ends, wide, sure, SOUGHT_OFTEN, SOUGHT_MOVES, kept) if near else None) or _agreed(lab, *ends, wide, sure, OFTEN, WIDE, kept)
             if got is None:
                 break
             ends = [_place(e, *e["iris"][:2]) for e in got]
-            if sum(math.dist(p, q) for p, q in zip(ends, (a, b))) / 2 > SOUGHT_FAR * gap:
+            above = sum((q[0] - p[0]) * ty + (p[1] - q[1]) * tx for p, q in zip(ends, (a, b))) > 0   # 点が、顔の向きで見て目より上
+            if sum(math.dist(p, q) for p, q in zip(ends, (a, b))) / 2 > (SOUGHT_FAR_ABOVE if above else SOUGHT_FAR) * gap:
                 break
             if all(_stands_alone(e) for e in got):
                 return got
