@@ -79,7 +79,8 @@ class EyeFitTest(unittest.TestCase):
         はっきり描けた目が切れ端の線になった"""
         picture = Image.open(Path(atelier.__file__).resolve().parents[1] / "tests" / "fixtures" / "eyes-under-bangs.png").convert("RGB")
         eyes = (66.5, 72), (134.5, 57.5)
-        for part, dx, dy in ((0.7, 0, 0), (0.7, 12, 8), (0.75, -6, 4)):
+        # 最後の 1 つは、全身の絵で点が前髪の上に外れたときの離れ方（目の間の 0.6 倍より遠い）
+        for part, dx, dy in ((0.7, 0, 0), (0.7, 12, 8), (0.75, -6, 4), (0.68, 23, -15)):
             left, right = ((100.5 + (x - 100.5) * part + dx, 64.75 + (y - 64.75) * part + dy) for x, y in eyes)
             got = eye_fit.measure(picture, {"left_eye": right, "right_eye": left})
             self.assertIsNotNone(got, (part, dx, dy))
